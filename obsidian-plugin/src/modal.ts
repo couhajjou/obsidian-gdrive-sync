@@ -1,5 +1,6 @@
 import { App, Modal, Notice } from "obsidian";
 import {
+  checkOnlineNow,
   DaemonState,
   formatRelativeAge,
   getCurrentPollInterval,
@@ -59,20 +60,23 @@ export class SyncControlModal extends Modal {
 
     const cfg = readConfig();
     const status = readSyncStatus(cfg.VAULT_ROOT);
-    const [daemon, interval, logs] = await Promise.all([
+    const [daemon, online, interval, logs] = await Promise.all([
       getDaemonState(),
+      checkOnlineNow(),
       getCurrentPollInterval(),
       readRecentLogs(20),
     ]);
+
+    const effectiveStatus = !online ? "offline" : status.lastStatus;
 
     const header = contentEl.createDiv({ cls: "ogds-modal-header" });
     header.createEl("h2", { text: "Google Drive Sync" });
 
     const badge = header.createDiv({ cls: "ogds-badge" });
-    const stateClass = this.computeStateClass(daemon, status.lastStatus, status.conflicts.length);
+    const stateClass = this.computeStateClass(daemon, effectiveStatus, status.conflicts.length);
     const badgeIcon = createDriveIconEl(badge, 14);
     badgeIcon.classList.add(stateClass);
-    badge.createSpan({ text: this.computeBadgeLabel(daemon, status.lastStatus, status.conflicts.length) });
+    badge.createSpan({ text: this.computeBadgeLabel(daemon, effectiveStatus, status.conflicts.length) });
 
     // Metadata grid
     const grid = contentEl.createDiv({ cls: "ogds-grid" });

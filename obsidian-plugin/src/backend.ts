@@ -347,6 +347,27 @@ export function readSyncStatus(vaultRoot?: string): SyncStatus {
   return status;
 }
 
+export async function checkOnlineNow(): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return false;
+  }
+  if (isMacOS()) {
+    const v4 = await runFile("route", ["-n", "get", "default"], 2000);
+    if (v4.ok) return true;
+    const v6 = await runFile("route", ["-n", "get", "-inet6", "default"], 2000);
+    return v6.ok;
+  }
+  const v4 = await runFile("ip", ["route", "show", "default"], 2000);
+  if (v4.ok && v4.stdout.split(/\r?\n/).some((l) => l.trim() && !l.includes("linkdown"))) {
+    return true;
+  }
+  const v6 = await runFile("ip", ["-6", "route", "show", "default"], 2000);
+  if (v6.ok && v6.stdout.split(/\r?\n/).some((l) => l.trim() && !l.includes("linkdown"))) {
+    return true;
+  }
+  return false;
+}
+
 export async function getDaemonState(): Promise<DaemonState> {
   if (isMacOS()) {
     const { uid } = getPaths();

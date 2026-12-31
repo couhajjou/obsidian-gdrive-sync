@@ -158,7 +158,9 @@ has_network() {
         return 0
     fi
     if command -v ip >/dev/null 2>&1; then
-        [[ -n "$(ip route show default 2>/dev/null || true)$(ip -6 route show default 2>/dev/null || true)" ]]
+        local routes
+        routes="$( (ip route show default 2>/dev/null || true; ip -6 route show default 2>/dev/null || true) | grep -v 'linkdown' || true )"
+        [[ -n "${routes}" ]]
         return $?
     fi
     return 0
@@ -354,6 +356,13 @@ if (( rc == 0 )); then
     FAIL_COUNT=0
     ALERTED_KIND=""
     LAST_ERROR_SUMMARY=""
+    save_state
+    exit 0
+fi
+
+# If network went down mid-sync (e.g. Wi-Fi turned off), record offline cleanly instead of error
+if ! has_network; then
+    LAST_STATUS="offline"
     save_state
     exit 0
 fi

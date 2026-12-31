@@ -1,5 +1,6 @@
 import { addIcon, Notice, Plugin } from "obsidian";
 import {
+  checkOnlineNow,
   DaemonState,
   formatRelativeAge,
   getDaemonState,
@@ -29,24 +30,27 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
   private textEl: HTMLElement | null = null;
   private ribbonIconEl: HTMLElement | null = null;
   private cachedDaemonState: DaemonState = "unknown";
+  private cachedOnline = true;
   private lastDaemonCheckMs = 0;
+  private lastOnlineCheckMs = 0;
   private isManualSyncing = false;
 
   async onload(): Promise<void> {
     addIcon(RIBBON_ICON_ID, GDRIVE_ICON_INNER_SVG);
 
-    // Status bar pill with color-coded Google Drive logo
+    // Status bar: clean color-coded Google Drive icon (compact text only for errors/conflicts)
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("ogds-status-bar");
     this.statusBarEl.setAttr("aria-label", "Google Drive Sync — click for status & controls");
-    this.statusIconEl = createDriveIconEl(this.statusBarEl, 14);
+    this.statusIconEl = createDriveIconEl(this.statusBarEl, 15);
     this.statusIconEl.classList.add("ogds-state-stopped");
-    this.textEl = this.statusBarEl.createSpan({ text: "…" });
+    this.textEl = this.statusBarEl.createSpan({ cls: "ogds-status-label" });
+    this.textEl.style.display = "none";
     this.statusBarEl.addEventListener("click", () => {
       new SyncControlModal(this.app, this).open();
     });
 
-    // Ribbon Google Drive icon (also color-coded, works even if status bar is hidden)
+    // Ribbon Google Drive icon (100x100 viewport, dynamically color-coded)
     this.ribbonIconEl = this.addRibbonIcon(
       RIBBON_ICON_ID,
       "Google Drive Sync: Status & Controls",
@@ -54,6 +58,17 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
         new SyncControlModal(this.app, this).open();
       }
     );
+
+    // Instant OS network change listeners
+    this.registerDomEvent(window, "offline", () => {
+      this.cachedOnline = false;
+      this.lastOnlineCheckMs = Date.now();
+      void this.refreshStatus(false);
+    });
+    this.registerDomEvent(window, "online", () => {
+      this.lastOnlineCheckMs = 0;
+      void this.refreshStatus(true);
+    });
 
     // Commands
     this.addCommand({
@@ -102,12 +117,12 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
     // Settings tab
     this.addSettingTab(new SyncSettingTab(this.app, this));
 
-    // Initial render + lightweight 2s status file refresh
+    // Initial render + lightweight 3s refresh
     await this.refreshStatus(true);
     this.registerInterval(
       window.setInterval(() => {
         void this.refreshStatus(false);
-      }, 2000)
+      }, 3000)
     );
   }
 
@@ -145,58 +160,66 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
     }
   }
 
-  async refreshStatus(forceDaemonCheck: boolean): Promise<void> {
+  async refreshStatus(forceCheck: boolean): Promise<void> {
     if (!this.statusIconEl || !this.textEl || !this.statusBarEl) return;
 
     const nowMs = Date.now();
-    if (forceDaemonCheck || nowMs - this.lastDaemonCheckMs >= 10000) {
+    if (forceCheck || nowMs - this.lastOnlineCheckMs >= 3000) {
+      this.lastOnlineCheckMs = nowMs;
+      this.cachedOnline = await checkOnlineNow();
+    }
+    if (forceCheck || nowMs - this.lastDaemonCheckMs >= 10000) {
       this.lastDaemonCheckMs = nowMs;
       this.cachedDaemonState = await getDaemonState();
     }
 
     const cfg = readConfig();
     const status = readSyncStatus(cfg.VAULT_ROOT);
+    const age = formatRelativeAge(status.lastOkEpoch);
 
     let visualState: StatusVisualState = "ok";
-    let label = formatRelativeAge(status.lastOkEpoch);
-    let tooltip = `Google Drive Sync — synced ${formatRelativeAge(status.lastOkEpoch)} (${cfg.REMOTE_ROOT})`;
+    // Icon-only by default (clean Minimal UI); compact label only for actionable errors/conflicts
+    let label = "";
+    let tooltip = `Google Drive Sync — Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
 
     if (this.isManualSyncing) {
       visualState = "syncing";
-      label = "Syncing…";
-      tooltip = `Syncing ${cfg.REMOTE_ROOT}…`;
+      tooltip = `Google Drive Sync — Syncing ${cfg.REMOTE_ROOT}…`;
+    } else if (!this.cachedOnline || status.lastStatus === "offline") {
+      visualState = "warn";
+      tooltip = `Google Drive Sync — Offline (last synced ${age})`;
     } else if (status.lastStatus === "error:oauth") {
       visualState = "error";
-      label = "OAuth expired";
-      tooltip = status.lastErrorSummary || "OAuth token expired — click for details";
+      label = "OAuth";
+      tooltip = status.lastErrorSummary || "Google Drive Sync — OAuth token expired (click for details)";
     } else if (status.lastStatus === "error:resync") {
       visualState = "error";
-      label = "Needs resync";
-      tooltip = status.lastErrorSummary || "Bisync needs --resync — click for details";
+      label = "Resync";
+      tooltip = status.lastErrorSummary || "Google Drive Sync — Needs --resync (click for details)";
     } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
       visualState = "error";
-      label = "Sync error";
-      tooltip = status.lastErrorSummary || "Sync error — click for details";
+      label = "Error";
+      tooltip = status.lastErrorSummary || "Google Drive Sync — Error (click for details)";
     } else if (this.cachedDaemonState === "stopped") {
       visualState = "stopped";
-      label = "Paused";
-      tooltip = "Google Drive sync daemon is paused — click to resume";
-    } else if (status.lastStatus === "offline") {
-      visualState = "warn";
-      label = "Offline";
-      tooltip = `Offline (last synced ${formatRelativeAge(status.lastOkEpoch)})`;
+      tooltip = `Google Drive Sync — Paused (last synced ${age}; click to resume)`;
     } else if (status.conflicts.length > 0) {
       visualState = "warn";
-      label = `${status.conflicts.length} conflict${status.conflicts.length === 1 ? "" : "s"}`;
-      tooltip = `Conflicts: ${status.conflicts.join(", ")}`;
+      label = `${status.conflicts.length}`;
+      tooltip = `Google Drive Sync — ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
     } else if (!status.stateFileExists) {
       visualState = "warn";
-      label = "Waiting";
-      tooltip = "Waiting for first sync status from daemon";
+      tooltip = "Google Drive Sync — Waiting for first sync status from daemon";
     }
 
     this.applyVisualState(visualState);
-    this.textEl.setText(label);
+    if (label) {
+      this.textEl.setText(label);
+      this.textEl.style.display = "";
+    } else {
+      this.textEl.setText("");
+      this.textEl.style.display = "none";
+    }
     this.statusBarEl.setAttr("aria-label", tooltip);
     if (this.ribbonIconEl) {
       this.ribbonIconEl.setAttr("aria-label", tooltip);

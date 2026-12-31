@@ -17,19 +17,18 @@ It does **not** run a JavaScript sync engine or hold Google OAuth tokens. All ac
 
 ## Status Icon Legend
 
-The Google Drive triangle icon changes color to reflect live connection & daemon state:
+The Google Drive triangle icon (in both the status bar and left ribbon) stays **icon-only** during normal operation—hover for the exact last-synced time in the tooltip, or click to open the Control Modal. A compact badge appears next to the icon only for actionable conflicts or errors:
 
-| Icon Color | Status Bar Label | Meaning |
+| Icon Color | Compact Badge | Meaning (shown in hover tooltip) |
 |---|---|---|
-| **Green** | `4s ago` | Connected and healthy; shows time since last successful sync |
-| **Blue (pulsing)** | `Syncing…` | A manual sync is currently running |
-| **Yellow / Amber** | `Offline` | No IPv4/IPv6 default route; daemon is waiting quietly for network |
-| **Yellow / Amber** | `1 conflict` | One or more `*.conflict*` copies exist in the vault — click to open & review |
-| **Yellow / Amber** | `Waiting` | Daemon hasn't written its first `status.env` yet |
-| **Grey** | `Paused` | Background daemon is stopped — click to resume |
-| **Red** | `OAuth expired` | Google Drive token expired/revoked — run `rclone config reconnect <remote>:` |
-| **Red** | `Needs resync` | `rclone bisync` aborted safely — inspect logs or click **Re-sync (`--resync`)** |
-| **Red** | `Sync error` | Repeated sync errors — click for error summary & daemon logs |
+| **Green** | *(icon only)* | Connected and healthy; hover shows time since last successful sync |
+| **Blue (pulsing)** | *(icon only)* | A manual sync is currently running |
+| **Yellow / Amber** | *(icon only)* | Offline (no active default route; detected within ~3s) or waiting for first sync |
+| **Yellow / Amber** | `1` *(count)* | One or more `*.conflict*` copies exist in the vault — click to open & review |
+| **Grey** | *(icon only)* | Background daemon is paused — click to resume |
+| **Red** | `OAuth` | Google Drive token expired/revoked — run `rclone config reconnect <remote>:` |
+| **Red** | `Resync` | `rclone bisync` aborted safely — inspect logs or click **Re-sync (`--resync`)** |
+| **Red** | `Error` | Repeated sync errors — click for error summary & daemon logs |
 
 ---
 
