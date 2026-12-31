@@ -64,7 +64,7 @@ brew install rclone fswatch
 4. Open **Settings → Google Drive Sync (rclone)** — a guided 3-step setup card walks you through:
    - **1. Check Requirements:** Verifies `rclone`, the instant file watcher, and your Google Drive login (with one-click copy buttons if anything is missing).
    - **2. Choose Google Drive Folder:** Type a dedicated folder name on Google Drive (e.g. `Vault`) — your open Obsidian vault is selected automatically so you can never mistype a local path, and syncing the entire root of Google Drive is blocked for safety.
-   - **3. Start Syncing:** Click **Connect & Start Sync** (or **Preview Files First**). It automatically checks both folders first and stops with a protective prompt if *both* folders already contain unlinked files, so two different vaults can never accidentally mix.
+   - **3. Start Syncing:** Click **Connect & Start Sync** (or **Preview Files First**). First-time setup strictly requires **at least one side to be empty** (if *both* folders already contain files, it blocks connecting so two vaults can never mix or overwrite notes—to combine files intentionally, connect one first and copy extra files in afterward so conflict protection preserves both copies).
 
 > **Privacy & consent:** The plugin never installs scripts or services automatically on load — it only installs, updates, or uninstalls the background daemon when you click the buttons in Settings.
 

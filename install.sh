@@ -19,7 +19,6 @@ DO_DRY_RUN=0
 OVERWRITE_FILTER=0
 NON_INTERACTIVE=0
 WITH_PLUGIN=0
-FORCE_NON_EMPTY=0
 
 while (( $# > 0 )); do
     case "$1" in
@@ -47,10 +46,6 @@ while (( $# > 0 )); do
             WITH_PLUGIN=1
             shift
             ;;
-        --force-non-empty)
-            FORCE_NON_EMPTY=1
-            shift
-            ;;
         -y|--yes)
             NON_INTERACTIVE=1
             shift
@@ -66,7 +61,6 @@ Options:
   --resync                 Run initial rclone bisync --resync and start the background daemon
   --overwrite-filter       Reset ~/.config/obsidian-gdrive-sync/filter.txt from filter.txt.example
   --with-plugin            Install/enable the Obsidian companion plugin in <VAULT>/.obsidian/plugins/
-  --force-non-empty        Allow initial --resync even if VAULT_ROOT already contains unlinked files
   -y, --yes                Non-interactive mode (accept defaults without prompting)
 EOF
             exit 0
@@ -229,23 +223,25 @@ has_pair_listing() {
 
 if (( DO_RESYNC == 1 )); then
     existing_count="$(find "${VAULT_ROOT}" \( -path "${VAULT_ROOT}/.obsidian" -o -path "${VAULT_ROOT}/.git" -o -name ".DS_Store" \) -prune -o -type f -print 2>/dev/null | wc -l | tr -d ' ')"
-    if (( existing_count > 0 && FORCE_NON_EMPTY == 0 )) && ! has_pair_listing; then
-        echo "SAFETY ABORT: '${VAULT_ROOT}' already contains ${existing_count} file(s) and has never been linked to '${REMOTE_ROOT}'." >&2
-        echo "Running --resync on an existing unlinked vault merges both sides and may overwrite matching filenames." >&2
-        echo "Use an empty directory, run '--dry-run' first, or pass '--force-non-empty' if you really want to merge." >&2
+    remote_count="$(rclone lsf -R --files-only --fast-list --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" "${REMOTE_ROOT}" 2>/dev/null | wc -l | tr -d ' ' || true)"
+    remote_count="${remote_count:-0}"
+
+    if (( existing_count > 0 && remote_count > 0 )) && ! has_pair_listing; then
+        echo "SAFETY ABORT: Both local '${VAULT_ROOT}' (${existing_count} file(s)) and remote '${REMOTE_ROOT}' (${remote_count} file(s)) already contain files and are not linked." >&2
+        echo "To prevent mixing vaults or overwriting notes, first-time setup requires one side to be empty:" >&2
+        echo "  - Downloading an existing Drive vault? Point --vault to an empty local directory." >&2
+        echo "  - Uploading this local vault? Point --remote to a new/empty Google Drive folder." >&2
+        echo "If you want to combine files, set up sync with one empty side first, then copy extra files in afterward." >&2
         exit 2
     fi
 
     echo "Running initial rclone bisync --resync: ${REMOTE_ROOT} -> ${VAULT_ROOT}..."
-    if (( existing_count == 0 )); then
-        remote_count="$(rclone lsf -R --files-only --fast-list --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" "${REMOTE_ROOT}" 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
-        if [[ "${remote_count}" == "0" && ! -f "${VAULT_ROOT}/Welcome.md" ]]; then
-            printf '# Welcome\n\nThis Obsidian vault is connected to Google Drive via `obsidian-gdrive-sync`.\n' > "${VAULT_ROOT}/Welcome.md"
-            echo "Both local and remote vaults were empty — created Welcome.md so rclone bisync initializes a non-empty baseline."
-        fi
+    if (( existing_count == 0 && remote_count == 0 )) && ! [[ -f "${VAULT_ROOT}/Welcome.md" ]]; then
+        printf '# Welcome\n\nThis Obsidian vault is connected to Google Drive via `obsidian-gdrive-sync`.\n' > "${VAULT_ROOT}/Welcome.md"
+        echo "Both local and remote vaults were empty — created Welcome.md so rclone bisync initializes a non-empty baseline."
     fi
     rclone bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" \
-        --resync --fast-list \
+        --resync --resync-mode newer --fast-list \
         --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" \
         --conflict-resolve newer --conflict-loser num
 fi

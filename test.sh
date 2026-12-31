@@ -490,16 +490,59 @@ NODE
     pass "Plugin JS installDaemon/getDaemonInstallStatus/uninstallDaemon verified end-to-end (byte-for-byte parity)"
 fi
 
-# --- Test 16: CLI install.sh --resync blocks non-empty unlinked vault by default ---
+# --- Test 16: First-time --resync matrix (blocks BOTH-non-empty, allows 1-side-empty) ---
+GUARD_MOCK="${TMP_ROOT}/guard_mock"
+mkdir -p "${GUARD_MOCK}"
+cat > "${GUARD_MOCK}/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "${GUARD_MOCK}/systemctl"
+
+# 16a: BOTH local and remote have files (unlinked) -> MUST abort with exit 2 and modify nothing!
 GUARD_HOME="${TMP_ROOT}/guard_home"
-mkdir -p "${GUARD_HOME}/ExistingMainVault/.obsidian"
-echo "# existing precious note" > "${GUARD_HOME}/ExistingMainVault/precious.md"
-touch "${GUARD_HOME}/ExistingMainVault/.obsidian/app.json"
+GUARD_CACHE="${TMP_ROOT}/guard_cache"
+GUARD_REMOTE="${TMP_ROOT}/guard_remote/Vault"
+mkdir -p "${GUARD_HOME}/ExistingMainVault/.obsidian" "${GUARD_REMOTE}" "${GUARD_CACHE}"
+echo "# local precious" > "${GUARD_HOME}/ExistingMainVault/same.md"
+echo "# remote precious" > "${GUARD_REMOTE}/same.md"
 
 guard_rc=0
-HOME="${GUARD_HOME}" OBSIDIAN_SYNC_OS=Linux \
-    "${SCRIPT_DIR}/install.sh" --remote "gdrive:Vault" --vault "${GUARD_HOME}/ExistingMainVault" --resync --yes >/dev/null 2>&1 || guard_rc=$?
-assert_eq "2" "${guard_rc}" "install.sh --resync safely aborts (exit 2) on non-empty unlinked vault"
+HOME="${GUARD_HOME}" XDG_CACHE_HOME="${GUARD_CACHE}" PATH="${GUARD_MOCK}:${PATH}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote ":local:${GUARD_REMOTE}" --vault "${GUARD_HOME}/ExistingMainVault" --resync --yes >/dev/null 2>&1 || guard_rc=$?
+assert_eq "2" "${guard_rc}" "install.sh --resync strictly blocks when BOTH local and remote have unlinked files"
+assert_eq "# local precious" "$(cat "${GUARD_HOME}/ExistingMainVault/same.md")" "Local file untouched after blocked setup"
+assert_eq "# remote precious" "$(cat "${GUARD_REMOTE}/same.md")" "Remote file untouched after blocked setup"
+
+# 16b: Non-empty local + EMPTY remote -> MUST succeed (uploads local vault to new Drive folder)
+UP_HOME="${TMP_ROOT}/up_home"
+UP_CACHE="${TMP_ROOT}/up_cache"
+UP_REMOTE="${TMP_ROOT}/up_remote/NewVault"
+mkdir -p "${UP_HOME}/MyLocalVault" "${UP_REMOTE}" "${UP_CACHE}"
+echo "# upload me" > "${UP_HOME}/MyLocalVault/local_only.md"
+
+HOME="${UP_HOME}" XDG_CACHE_HOME="${UP_CACHE}" PATH="${GUARD_MOCK}:${PATH}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote ":local:${UP_REMOTE}" --vault "${UP_HOME}/MyLocalVault" --resync --yes >/dev/null 2>&1
+if [[ -f "${UP_REMOTE}/local_only.md" ]]; then
+    pass "Non-empty local + empty remote uploads cleanly on first setup"
+else
+    fail "Non-empty local + empty remote failed to upload local_only.md"
+fi
+
+# 16c: EMPTY local + Non-empty remote -> MUST succeed (downloads Drive vault into empty local vault)
+DOWN_HOME="${TMP_ROOT}/down_home"
+DOWN_CACHE="${TMP_ROOT}/down_cache"
+DOWN_REMOTE="${TMP_ROOT}/down_remote/ExistingVault"
+mkdir -p "${DOWN_HOME}/EmptyLocalVault" "${DOWN_REMOTE}" "${DOWN_CACHE}"
+echo "# download me" > "${DOWN_REMOTE}/remote_only.md"
+
+HOME="${DOWN_HOME}" XDG_CACHE_HOME="${DOWN_CACHE}" PATH="${GUARD_MOCK}:${PATH}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote ":local:${DOWN_REMOTE}" --vault "${DOWN_HOME}/EmptyLocalVault" --resync --yes >/dev/null 2>&1
+if [[ -f "${DOWN_HOME}/EmptyLocalVault/remote_only.md" ]]; then
+    pass "Empty local + non-empty remote downloads cleanly on first setup"
+else
+    fail "Empty local + non-empty remote failed to download remote_only.md"
+fi
 
 # --- Test 17: Both CLI sync and install.sh block bare root Google Drive (gdrive:) ---
 root_rc=0

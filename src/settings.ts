@@ -440,24 +440,36 @@ export class SyncSettingTab extends PluginSettingTab {
         this.display();
       };
 
-      // BLOCK accidental mixing when BOTH local and remote already contain unlinked files!
+      // HARD BLOCK when BOTH local and remote already contain unlinked files (no merge override!)
       if (!alreadyLinked && localCount > 0 && remoteInfo.state === "has_files") {
         const localLabel = localCount >= 500 ? "500+" : String(localCount);
-        new ConfirmModal(
-          this.app,
-          "Hold On — Both Folders Already Have Files",
-          [
-            `This Obsidian vault already has ${localLabel} file(s), and "${cfg.REMOTE_ROOT}" on Google Drive also has ${remoteInfo.fileCount} file(s).`,
-            "• Want to download an existing Google Drive vault? Cancel and open a new empty Obsidian vault first.",
-            "• Want to back up this vault to Google Drive? Cancel and type a new folder name in Step 2.",
-            "Only click Merge below if both folders are already copies of the exact same vault (keeps newer files on collisions).",
-          ],
-          "Merge Both (Keep Newer Files)",
-          true,
-          async () => {
-            await doInstallAndStart("newer");
-          }
-        ).open();
+        const modal = new Modal(this.app);
+        modal.onOpen = () => {
+          const { contentEl } = modal;
+          contentEl.empty();
+          contentEl.createEl("h2", { text: "Cannot Connect — Both Folders Have Files" });
+          contentEl.createEl("p", {
+            text: `This Obsidian vault already contains ${localLabel} file(s), and "${cfg.REMOTE_ROOT}" on Google Drive also contains ${remoteInfo.fileCount} file(s).`,
+          });
+          contentEl.createEl("p", {
+            text: "To guarantee no notes are overwritten or mixed by mistake, first-time setup requires one side to be empty:",
+          });
+          const list = contentEl.createEl("ul");
+          list.createEl("li", {
+            text: "Downloading an existing Google Drive vault? Open a new empty Obsidian vault and connect from there.",
+          });
+          list.createEl("li", {
+            text: "Uploading this vault to Google Drive? Enter a new folder name on Google Drive in Step 2.",
+          });
+          contentEl.createEl("p", {
+            text: "If you want to combine files from two places, connect one first, then copy the extra files in afterward so normal conflict protection preserves both versions.",
+            cls: "setting-item-description",
+          });
+          const row = contentEl.createDiv({ cls: "ogds-actions" });
+          const okBtn = row.createEl("button", { text: "Got It", cls: "mod-cta" });
+          okBtn.addEventListener("click", () => modal.close());
+        };
+        modal.open();
         return;
       }
 
