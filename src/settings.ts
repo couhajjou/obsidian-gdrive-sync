@@ -215,12 +215,12 @@ export class SyncSettingTab extends PluginSettingTab {
   private renderLockedOtherVault(containerEl: HTMLElement, savedCfg: SyncConfig): void {
     const otherName = path.basename(savedCfg.VAULT_ROOT) || savedCfg.VAULT_ROOT;
     const card = containerEl.createDiv({ cls: "ogds-setup-card" });
-    card.createEl("h3", { text: `Already Syncing "${otherName}"`, cls: "ogds-setup-title" });
+    card.createEl("h3", { text: `Sync Active for "${otherName}"`, cls: "ogds-setup-title" });
     card.createEl("p", {
-      text: `Google Drive Sync is currently active for "${otherName}" (${savedCfg.VAULT_ROOT} ↔ ${savedCfg.REMOTE_ROOT}). Only one vault is synced at a time so two vaults can never accidentally mix.`,
+      text: `The sync service is connected to the Obsidian vault "${otherName}" (${savedCfg.VAULT_ROOT} ↔ ${savedCfg.REMOTE_ROOT}). This plugin syncs one Obsidian vault at a time so separate vaults do not mix.`,
     });
     card.createEl("p", {
-      text: `Open "${otherName}" in Obsidian to manage its sync settings—or disconnect it first if you want to switch to this vault instead.`,
+      text: `Open "${otherName}" to change its sync settings. Or disconnect "${otherName}" below to sync this Obsidian vault instead.`,
       cls: "setting-item-description",
     });
 
@@ -234,8 +234,8 @@ export class SyncSettingTab extends PluginSettingTab {
         this.app,
         `Disconnect "${otherName}"?`,
         [
-          `This stops background syncing for "${otherName}".`,
-          "No files on Google Drive or on your computer will be deleted.",
+          `This action stops and removes the sync service for "${otherName}".`,
+          "Your files in Obsidian and Google Drive do not change.",
         ],
         "Disconnect",
         true,
@@ -247,7 +247,7 @@ export class SyncSettingTab extends PluginSettingTab {
           } catch {
             // ignore
           }
-          new Notice(`Disconnected "${otherName}". You can now set up this vault.`);
+          new Notice(`Disconnected "${otherName}". You can now connect this Obsidian vault.`);
           await this.plugin.refreshStatus(true);
           this.display();
         }
@@ -273,11 +273,11 @@ export class SyncSettingTab extends PluginSettingTab {
     let folderName = parsed.folder || vaultName;
 
     containerEl.createEl("p", {
-      text: "Sync this vault two-ways with a folder on your Google Drive.",
+      text: "Sync this Obsidian vault two-ways with one Google Drive folder.",
       cls: "setting-item-description",
     });
 
-    // Step 1: Check Tools & Account
+    // Step 1: Check Requirements
     const step1 = containerEl.createDiv({ cls: "ogds-setup-card" });
     step1.createEl("h3", { text: "1. Check Requirements", cls: "ogds-setup-title" });
 
@@ -289,21 +289,21 @@ export class SyncSettingTab extends PluginSettingTab {
 
     addRow(
       "rclone",
-      prereqs.rcloneVersion ? "✓ Installed" : `✗ Missing — install with: ${prereqs.installHint}`,
+      prereqs.rcloneVersion ? "✓ Installed" : `✗ Not installed. Run: ${prereqs.installHint}`,
       prereqs.rcloneVersion ? "ok" : "error"
     );
     addRow(
-      "Instant file watcher",
+      "File watcher",
       prereqs.watcherInstalled
         ? `✓ Installed (${prereqs.watcherName})`
-        : `! Optional — install with: ${prereqs.installHint}`,
+        : `! Optional. Install with: ${prereqs.installHint}`,
       prereqs.watcherInstalled ? "ok" : "warn"
     );
     addRow(
-      "Google Drive login",
+      "Google Drive account",
       prereqs.remotes.length > 0
-        ? `✓ Connected (${prereqs.remotes.join(", ")})`
-        : "✗ Not signed in yet — run 'rclone config' in your terminal",
+        ? `✓ Signed in (${prereqs.remotes.join(", ")})`
+        : "✗ Not signed in. Run 'rclone config' in a terminal.",
       prereqs.remotes.length > 0 ? "ok" : "error"
     );
 
@@ -353,14 +353,14 @@ export class SyncSettingTab extends PluginSettingTab {
       const cleanFolder = folderName.trim().replace(/^\/+|\/+$/g, "");
       previewEl.setText(
         cleanFolder
-          ? `Will sync: ${selectedRemote}${cleanFolder}  ↔  ${vaultPath}`
-          : "Enter a folder name on Google Drive (syncing the entire root Drive is disabled for safety)."
+          ? `Sync pair: ${selectedRemote}${cleanFolder}  ↔  ${vaultPath}`
+          : "Enter a Google Drive folder name. Syncing the root of Google Drive is blocked."
       );
     };
 
     new Setting(step2)
-      .setName("Folder name on Google Drive")
-      .setDesc("Dedicated folder for this vault (created automatically if it doesn't exist yet).")
+      .setName("Google Drive folder name")
+      .setDesc("Dedicated Google Drive folder for this Obsidian vault. Created automatically if missing.")
       .addText((text) =>
         text
           .setPlaceholder(vaultName)
@@ -376,9 +376,9 @@ export class SyncSettingTab extends PluginSettingTab {
 
     // Step 3: Safe Start
     const step3 = containerEl.createDiv({ cls: "ogds-setup-card" });
-    step3.createEl("h3", { text: "3. Start Syncing", cls: "ogds-setup-title" });
+    step3.createEl("h3", { text: "3. Start Sync", cls: "ogds-setup-title" });
     step3.createEl("p", {
-      text: "Syncs Markdown notes, JSON/YAML data, and PDFs (up to 20 MB). Keeps .obsidian settings local so devices never clash.",
+      text: "Syncs Markdown notes, JSON/YAML files, and PDF files up to 20 MB. Keeps the .obsidian folder local to each computer.",
       cls: "setting-item-description",
     });
 
@@ -461,26 +461,26 @@ export class SyncSettingTab extends PluginSettingTab {
         modal.onOpen = () => {
           const { contentEl } = modal;
           contentEl.empty();
-          contentEl.createEl("h2", { text: "Cannot Connect — Both Folders Have Files" });
+          contentEl.createEl("h2", { text: "Cannot Connect: Both Folders Have Files" });
           contentEl.createEl("p", {
-            text: `This Obsidian vault already contains ${localLabel} file(s), and "${cfg.REMOTE_ROOT}" on Google Drive also contains ${remoteInfo.fileCount} file(s).`,
+            text: `This Obsidian vault has ${localLabel} file(s). The Google Drive folder "${cfg.REMOTE_ROOT}" also has ${remoteInfo.fileCount} file(s).`,
           });
           contentEl.createEl("p", {
-            text: "To guarantee no notes are overwritten or mixed by mistake, first-time setup requires one side to be empty:",
+            text: "To prevent file overwrites, one folder must be empty during first setup:",
           });
           const list = contentEl.createEl("ul");
           list.createEl("li", {
-            text: "Downloading an existing Google Drive vault? Open a new empty Obsidian vault and connect from there.",
+            text: "To download an existing Google Drive folder, open a new empty Obsidian vault and connect from that vault.",
           });
           list.createEl("li", {
-            text: "Uploading this vault to Google Drive? Enter a new folder name on Google Drive in Step 2.",
+            text: "To upload this Obsidian vault, enter a new Google Drive folder name in Step 2.",
           });
           contentEl.createEl("p", {
-            text: "If you want to combine files from two places, connect one first, then copy the extra files in afterward so normal conflict protection preserves both versions.",
+            text: "To combine files from two folders, connect one folder first, then copy the extra files into the Obsidian vault afterward.",
             cls: "setting-item-description",
           });
           const row = contentEl.createDiv({ cls: "ogds-actions" });
-          const okBtn = row.createEl("button", { text: "Got It", cls: "mod-cta" });
+          const okBtn = row.createEl("button", { text: "OK", cls: "mod-cta" });
           okBtn.addEventListener("click", () => modal.close());
         };
         modal.open();
@@ -542,7 +542,7 @@ export class SyncSettingTab extends PluginSettingTab {
     if (prereqs.installStatus === "outdated") {
       card.createDiv({
         cls: "ogds-warn-box",
-        text: "A newer version of the background sync helper is bundled with this plugin update.",
+        text: "A newer version of the sync service is available in this plugin.",
       });
     }
 
@@ -550,15 +550,15 @@ export class SyncSettingTab extends PluginSettingTab {
 
     if (prereqs.installStatus === "outdated") {
       const updateBtn = actions.createEl("button", {
-        text: "Update Background Helper",
+        text: "Update Sync Service",
         cls: "mod-cta",
       });
       updateBtn.addEventListener("click", () => {
         void this.runGuarded(async () => {
-          const n = new Notice("Updating background helper…", 0);
+          const n = new Notice("Updating sync service…", 0);
           const res = await installDaemon(cfg, readFilter(cfg), false);
           n.hide();
-          new Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5000);
+          new Notice(res.ok ? "Sync service updated." : `Update failed: ${res.stderr}`, 5000);
           await this.plugin.refreshStatus(true);
           this.display();
         });
@@ -608,14 +608,14 @@ export class SyncSettingTab extends PluginSettingTab {
         this.app,
         "Disconnect Google Drive Sync?",
         [
-          "This stops and removes the background sync service.",
-          "Your notes in Obsidian and on Google Drive stay completely untouched.",
+          "This action stops and removes the sync service.",
+          "Your files in Obsidian and Google Drive do not change.",
         ],
         "Disconnect",
         true,
         async () => {
           const res = await uninstallDaemon();
-          new Notice(res.ok ? "Disconnected Google Drive Sync." : `Failed: ${res.stderr}`, 5000);
+          new Notice(res.ok ? "Google Drive Sync disconnected." : `Disconnect failed: ${res.stderr}`, 5000);
           await this.plugin.refreshStatus(true);
           this.display();
         }
@@ -627,11 +627,11 @@ export class SyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Sync speed")
-      .setDesc("How often Google Drive is checked while Obsidian is open vs. closed (your own edits always push within a few seconds).")
+      .setDesc("Sets how often the sync service checks Google Drive for remote changes. Local saves always upload within 3 to 5 seconds.")
       .addDropdown((dd) => {
-        dd.addOption("fast", "Fast — 10s on power, 20s on battery, 1m when closed (Recommended)");
-        dd.addOption("balanced", "Balanced — 30s on power, 1m on battery, 2m when closed");
-        dd.addOption("saver", "Battery Saver — 1m on power, 2m on battery, 5m when closed");
+        dd.addOption("fast", "Fast — 10s on AC power, 20s on battery, 1m when Obsidian is closed (Recommended)");
+        dd.addOption("balanced", "Balanced — 30s on AC power, 1m on battery, 2m when Obsidian is closed");
+        dd.addOption("saver", "Battery Saver — 1m on AC power, 2m on battery, 5m when Obsidian is closed");
         dd.setValue(detectSpeedPreset(cfg));
         dd.onChange(async (val) => {
           applySpeedPreset(cfg, val as SpeedPreset);
@@ -644,7 +644,7 @@ export class SyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Maximum file size")
-      .setDesc("Larger files (such as videos or big archives) are skipped automatically.")
+      .setDesc("The sync service skips files larger than this limit.")
       .addDropdown((dd) => {
         const choices = ["10M", "20M", "50M", "100M"];
         if (!choices.includes(cfg.MAX_SIZE)) {
@@ -658,7 +658,7 @@ export class SyncSettingTab extends PluginSettingTab {
         dd.onChange(async (val) => {
           cfg.MAX_SIZE = val;
           writeConfig(cfg);
-          const n = new Notice("Updating max file size…", 0);
+          const n = new Notice("Updating maximum file size…", 0);
           await runResync("newer");
           n.hide();
           new Notice("Maximum file size updated.");
@@ -668,12 +668,12 @@ export class SyncSettingTab extends PluginSettingTab {
 
     // 3. Collapsed Advanced Section (out of the way for most users)
     const details = containerEl.createEl("details", { cls: "ogds-advanced-details" });
-    details.createEl("summary", { text: "Advanced (Synced File Types & Diagnostics)" });
+    details.createEl("summary", { text: "Advanced (File Rules and Diagnostics)" });
 
     let draftFilter = readFilter(cfg);
     const filterSetting = new Setting(details)
-      .setName("Synced file rules (filter.txt)")
-      .setDesc("Controls which file types and folders are included or ignored.")
+      .setName("File rules (filter.txt)")
+      .setDesc("Sets which file types and folders the sync service includes or ignores.")
       .addTextArea((area) => {
         area.inputEl.addClass("ogds-filter-textarea");
         area.setValue(draftFilter).onChange((val) => {
@@ -696,25 +696,25 @@ export class SyncSettingTab extends PluginSettingTab {
           new Notice((e as Error).message, 6000);
           return;
         }
-        const n = new Notice("Applying new file rules…", 0);
+        const n = new Notice("Saving and applying file rules…", 0);
         const res = await runResync("newer");
         n.hide();
         new Notice(
-          res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
+          res.ok ? "File rules saved and applied." : `File rules saved, but sync failed: ${res.stderr.slice(0, 160)}`,
           res.ok ? 4000 : 8000
         );
         await this.plugin.refreshStatus(true);
       });
     });
 
-    const repairBtn = advActions.createEl("button", { text: "Repair Connection" });
+    const repairBtn = advActions.createEl("button", { text: "Repair Sync Service" });
     repairBtn.addEventListener("click", () => {
       void this.runGuarded(async () => {
-        const n = new Notice("Repairing sync baseline…", 0);
+        const n = new Notice("Repairing sync service…", 0);
         const res = await installDaemon(cfg, draftFilter, true, "newer");
         n.hide();
         new Notice(
-          res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
+          res.ok ? "Sync service repaired." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
           res.ok ? 4000 : 8000
         );
         await this.plugin.refreshStatus(true);
@@ -722,7 +722,7 @@ export class SyncSettingTab extends PluginSettingTab {
       });
     });
 
-    const logsBtn = advActions.createEl("button", { text: "View Recent Logs" });
+    const logsBtn = advActions.createEl("button", { text: "View Activity Log" });
     logsBtn.addEventListener("click", async () => {
       const logs = await readRecentLogs(40);
       new OutputModal(this.app, "Recent Sync Activity", logs).open();

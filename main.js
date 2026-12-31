@@ -990,10 +990,10 @@ var SyncControlModal = class extends import_obsidian.Modal {
     if (installStatus === "not_installed" || !configExists()) {
       contentEl.createEl("h2", { text: "Google Drive Sync" });
       contentEl.createEl("p", {
-        text: "Google Drive Sync is not set up on this computer yet. Open Settings to connect this vault in 3 quick steps."
+        text: "The sync service is not installed on this computer. Open Settings to connect this Obsidian vault in 3 steps."
       });
       const row = contentEl.createDiv({ cls: "ogds-actions" });
-      const setupBtn = row.createEl("button", { text: "Open Setup Wizard", cls: "mod-cta" });
+      const setupBtn = row.createEl("button", { text: "Open Setup", cls: "mod-cta" });
       setupBtn.addEventListener("click", () => {
         this.close();
         this.plugin.openSettingsTab();
@@ -1004,7 +1004,7 @@ var SyncControlModal = class extends import_obsidian.Modal {
       const otherName = path2.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
       contentEl.createEl("h2", { text: "Google Drive Sync" });
       contentEl.createEl("p", {
-        text: `Sync is currently active for "${otherName}" (${cfg.REMOTE_ROOT}), not this vault.`
+        text: `The sync service is connected to the Obsidian vault "${otherName}" (${cfg.REMOTE_ROOT}), not this Obsidian vault.`
       });
       const row = contentEl.createDiv({ cls: "ogds-actions" });
       const settingsBtn2 = row.createEl("button", { text: "Open Settings", cls: "mod-cta" });
@@ -1037,8 +1037,8 @@ var SyncControlModal = class extends import_obsidian.Modal {
       grid.createDiv({ cls: "ogds-grid-value", text: v });
     };
     addRow("Google Drive folder", cfg.REMOTE_ROOT);
-    addRow("Last synced", formatRelativeAge(status.lastOkEpoch));
-    addRow("Status", daemon === "running" ? `Active (checks every ${interval})` : "Paused");
+    addRow("Last sync", formatRelativeAge(status.lastOkEpoch));
+    addRow("Sync service", daemon === "running" ? `Active (checks Google Drive every ${interval})` : "Paused");
     if (status.lastErrorSummary && status.lastStatus.startsWith("error")) {
       contentEl.createDiv({
         cls: "ogds-error-box",
@@ -1073,7 +1073,7 @@ var SyncControlModal = class extends import_obsidian.Modal {
     });
     if (status.conflicts.length > 0) {
       const conflictsBox = contentEl.createDiv({ cls: "ogds-conflicts" });
-      conflictsBox.createEl("h4", { text: `Conflicts to Review (${status.conflicts.length})` });
+      conflictsBox.createEl("h4", { text: `Conflict Files (${status.conflicts.length})` });
       for (const relPath of status.conflicts) {
         const row = conflictsBox.createDiv({ cls: "ogds-conflict-item" });
         row.createSpan({ text: relPath });
@@ -1249,12 +1249,12 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
   renderLockedOtherVault(containerEl, savedCfg) {
     const otherName = path3.basename(savedCfg.VAULT_ROOT) || savedCfg.VAULT_ROOT;
     const card = containerEl.createDiv({ cls: "ogds-setup-card" });
-    card.createEl("h3", { text: `Already Syncing "${otherName}"`, cls: "ogds-setup-title" });
+    card.createEl("h3", { text: `Sync Active for "${otherName}"`, cls: "ogds-setup-title" });
     card.createEl("p", {
-      text: `Google Drive Sync is currently active for "${otherName}" (${savedCfg.VAULT_ROOT} \u2194 ${savedCfg.REMOTE_ROOT}). Only one vault is synced at a time so two vaults can never accidentally mix.`
+      text: `The sync service is connected to the Obsidian vault "${otherName}" (${savedCfg.VAULT_ROOT} \u2194 ${savedCfg.REMOTE_ROOT}). This plugin syncs one Obsidian vault at a time so separate vaults do not mix.`
     });
     card.createEl("p", {
-      text: `Open "${otherName}" in Obsidian to manage its sync settings\u2014or disconnect it first if you want to switch to this vault instead.`,
+      text: `Open "${otherName}" to change its sync settings. Or disconnect "${otherName}" below to sync this Obsidian vault instead.`,
       cls: "setting-item-description"
     });
     const row = card.createDiv({ cls: "ogds-settings-actions" });
@@ -1267,8 +1267,8 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
         this.app,
         `Disconnect "${otherName}"?`,
         [
-          `This stops background syncing for "${otherName}".`,
-          "No files on Google Drive or on your computer will be deleted."
+          `This action stops and removes the sync service for "${otherName}".`,
+          "Your files in Obsidian and Google Drive do not change."
         ],
         "Disconnect",
         true,
@@ -1279,7 +1279,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
             fs2.rmSync(configFile, { force: true });
           } catch {
           }
-          new import_obsidian2.Notice(`Disconnected "${otherName}". You can now set up this vault.`);
+          new import_obsidian2.Notice(`Disconnected "${otherName}". You can now connect this Obsidian vault.`);
           await this.plugin.refreshStatus(true);
           this.display();
         }
@@ -1294,7 +1294,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
     let selectedRemote = prereqs.remotes.includes(parsed.remote) ? parsed.remote : prereqs.remotes[0] || "gdrive:";
     let folderName = parsed.folder || vaultName;
     containerEl.createEl("p", {
-      text: "Sync this vault two-ways with a folder on your Google Drive.",
+      text: "Sync this Obsidian vault two-ways with one Google Drive folder.",
       cls: "setting-item-description"
     });
     const step1 = containerEl.createDiv({ cls: "ogds-setup-card" });
@@ -1306,17 +1306,17 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
     };
     addRow(
       "rclone",
-      prereqs.rcloneVersion ? "\u2713 Installed" : `\u2717 Missing \u2014 install with: ${prereqs.installHint}`,
+      prereqs.rcloneVersion ? "\u2713 Installed" : `\u2717 Not installed. Run: ${prereqs.installHint}`,
       prereqs.rcloneVersion ? "ok" : "error"
     );
     addRow(
-      "Instant file watcher",
-      prereqs.watcherInstalled ? `\u2713 Installed (${prereqs.watcherName})` : `! Optional \u2014 install with: ${prereqs.installHint}`,
+      "File watcher",
+      prereqs.watcherInstalled ? `\u2713 Installed (${prereqs.watcherName})` : `! Optional. Install with: ${prereqs.installHint}`,
       prereqs.watcherInstalled ? "ok" : "warn"
     );
     addRow(
-      "Google Drive login",
-      prereqs.remotes.length > 0 ? `\u2713 Connected (${prereqs.remotes.join(", ")})` : "\u2717 Not signed in yet \u2014 run 'rclone config' in your terminal",
+      "Google Drive account",
+      prereqs.remotes.length > 0 ? `\u2713 Signed in (${prereqs.remotes.join(", ")})` : "\u2717 Not signed in. Run 'rclone config' in a terminal.",
       prereqs.remotes.length > 0 ? "ok" : "error"
     );
     if (!prereqs.rcloneVersion || prereqs.remotes.length === 0) {
@@ -1357,10 +1357,10 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       if (!previewEl) return;
       const cleanFolder = folderName.trim().replace(/^\/+|\/+$/g, "");
       previewEl.setText(
-        cleanFolder ? `Will sync: ${selectedRemote}${cleanFolder}  \u2194  ${vaultPath}` : "Enter a folder name on Google Drive (syncing the entire root Drive is disabled for safety)."
+        cleanFolder ? `Sync pair: ${selectedRemote}${cleanFolder}  \u2194  ${vaultPath}` : "Enter a Google Drive folder name. Syncing the root of Google Drive is blocked."
       );
     };
-    new import_obsidian2.Setting(step2).setName("Folder name on Google Drive").setDesc("Dedicated folder for this vault (created automatically if it doesn't exist yet).").addText(
+    new import_obsidian2.Setting(step2).setName("Google Drive folder name").setDesc("Dedicated Google Drive folder for this Obsidian vault. Created automatically if missing.").addText(
       (text) => text.setPlaceholder(vaultName).setValue(folderName).onChange((val) => {
         folderName = val;
         updatePreview();
@@ -1369,9 +1369,9 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
     previewEl = step2.createEl("p", { cls: "setting-item-description ogds-preview-line" });
     updatePreview();
     const step3 = containerEl.createDiv({ cls: "ogds-setup-card" });
-    step3.createEl("h3", { text: "3. Start Syncing", cls: "ogds-setup-title" });
+    step3.createEl("h3", { text: "3. Start Sync", cls: "ogds-setup-title" });
     step3.createEl("p", {
-      text: "Syncs Markdown notes, JSON/YAML data, and PDFs (up to 20 MB). Keeps .obsidian settings local so devices never clash.",
+      text: "Syncs Markdown notes, JSON/YAML files, and PDF files up to 20 MB. Keeps the .obsidian folder local to each computer.",
       cls: "setting-item-description"
     });
     const actions = step3.createDiv({ cls: "ogds-settings-actions" });
@@ -1443,26 +1443,26 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
         modal.onOpen = () => {
           const { contentEl } = modal;
           contentEl.empty();
-          contentEl.createEl("h2", { text: "Cannot Connect \u2014 Both Folders Have Files" });
+          contentEl.createEl("h2", { text: "Cannot Connect: Both Folders Have Files" });
           contentEl.createEl("p", {
-            text: `This Obsidian vault already contains ${localLabel} file(s), and "${cfg.REMOTE_ROOT}" on Google Drive also contains ${remoteInfo.fileCount} file(s).`
+            text: `This Obsidian vault has ${localLabel} file(s). The Google Drive folder "${cfg.REMOTE_ROOT}" also has ${remoteInfo.fileCount} file(s).`
           });
           contentEl.createEl("p", {
-            text: "To guarantee no notes are overwritten or mixed by mistake, first-time setup requires one side to be empty:"
+            text: "To prevent file overwrites, one folder must be empty during first setup:"
           });
           const list = contentEl.createEl("ul");
           list.createEl("li", {
-            text: "Downloading an existing Google Drive vault? Open a new empty Obsidian vault and connect from there."
+            text: "To download an existing Google Drive folder, open a new empty Obsidian vault and connect from that vault."
           });
           list.createEl("li", {
-            text: "Uploading this vault to Google Drive? Enter a new folder name on Google Drive in Step 2."
+            text: "To upload this Obsidian vault, enter a new Google Drive folder name in Step 2."
           });
           contentEl.createEl("p", {
-            text: "If you want to combine files from two places, connect one first, then copy the extra files in afterward so normal conflict protection preserves both versions.",
+            text: "To combine files from two folders, connect one folder first, then copy the extra files into the Obsidian vault afterward.",
             cls: "setting-item-description"
           });
           const row = contentEl.createDiv({ cls: "ogds-actions" });
-          const okBtn = row.createEl("button", { text: "Got It", cls: "mod-cta" });
+          const okBtn = row.createEl("button", { text: "OK", cls: "mod-cta" });
           okBtn.addEventListener("click", () => modal.close());
         };
         modal.open();
@@ -1504,21 +1504,21 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
     if (prereqs.installStatus === "outdated") {
       card.createDiv({
         cls: "ogds-warn-box",
-        text: "A newer version of the background sync helper is bundled with this plugin update."
+        text: "A newer version of the sync service is available in this plugin."
       });
     }
     const actions = card.createDiv({ cls: "ogds-settings-actions" });
     if (prereqs.installStatus === "outdated") {
       const updateBtn = actions.createEl("button", {
-        text: "Update Background Helper",
+        text: "Update Sync Service",
         cls: "mod-cta"
       });
       updateBtn.addEventListener("click", () => {
         void this.runGuarded(async () => {
-          const n = new import_obsidian2.Notice("Updating background helper\u2026", 0);
+          const n = new import_obsidian2.Notice("Updating sync service\u2026", 0);
           const res = await installDaemon(cfg, readFilter(cfg), false);
           n.hide();
-          new import_obsidian2.Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5e3);
+          new import_obsidian2.Notice(res.ok ? "Sync service updated." : `Update failed: ${res.stderr}`, 5e3);
           await this.plugin.refreshStatus(true);
           this.display();
         });
@@ -1561,24 +1561,24 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
         this.app,
         "Disconnect Google Drive Sync?",
         [
-          "This stops and removes the background sync service.",
-          "Your notes in Obsidian and on Google Drive stay completely untouched."
+          "This action stops and removes the sync service.",
+          "Your files in Obsidian and Google Drive do not change."
         ],
         "Disconnect",
         true,
         async () => {
           const res = await uninstallDaemon();
-          new import_obsidian2.Notice(res.ok ? "Disconnected Google Drive Sync." : `Failed: ${res.stderr}`, 5e3);
+          new import_obsidian2.Notice(res.ok ? "Google Drive Sync disconnected." : `Disconnect failed: ${res.stderr}`, 5e3);
           await this.plugin.refreshStatus(true);
           this.display();
         }
       ).open();
     });
     containerEl.createEl("h3", { text: "Preferences" });
-    new import_obsidian2.Setting(containerEl).setName("Sync speed").setDesc("How often Google Drive is checked while Obsidian is open vs. closed (your own edits always push within a few seconds).").addDropdown((dd) => {
-      dd.addOption("fast", "Fast \u2014 10s on power, 20s on battery, 1m when closed (Recommended)");
-      dd.addOption("balanced", "Balanced \u2014 30s on power, 1m on battery, 2m when closed");
-      dd.addOption("saver", "Battery Saver \u2014 1m on power, 2m on battery, 5m when closed");
+    new import_obsidian2.Setting(containerEl).setName("Sync speed").setDesc("Sets how often the sync service checks Google Drive for remote changes. Local saves always upload within 3 to 5 seconds.").addDropdown((dd) => {
+      dd.addOption("fast", "Fast \u2014 10s on AC power, 20s on battery, 1m when Obsidian is closed (Recommended)");
+      dd.addOption("balanced", "Balanced \u2014 30s on AC power, 1m on battery, 2m when Obsidian is closed");
+      dd.addOption("saver", "Battery Saver \u2014 1m on AC power, 2m on battery, 5m when Obsidian is closed");
       dd.setValue(detectSpeedPreset(cfg));
       dd.onChange(async (val) => {
         applySpeedPreset(cfg, val);
@@ -1588,7 +1588,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
         await this.plugin.refreshStatus(true);
       });
     });
-    new import_obsidian2.Setting(containerEl).setName("Maximum file size").setDesc("Larger files (such as videos or big archives) are skipped automatically.").addDropdown((dd) => {
+    new import_obsidian2.Setting(containerEl).setName("Maximum file size").setDesc("The sync service skips files larger than this limit.").addDropdown((dd) => {
       const choices = ["10M", "20M", "50M", "100M"];
       if (!choices.includes(cfg.MAX_SIZE)) {
         dd.addOption(cfg.MAX_SIZE, `${cfg.MAX_SIZE} (Custom)`);
@@ -1601,7 +1601,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       dd.onChange(async (val) => {
         cfg.MAX_SIZE = val;
         writeConfig(cfg);
-        const n = new import_obsidian2.Notice("Updating max file size\u2026", 0);
+        const n = new import_obsidian2.Notice("Updating maximum file size\u2026", 0);
         await runResync("newer");
         n.hide();
         new import_obsidian2.Notice("Maximum file size updated.");
@@ -1609,9 +1609,9 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       });
     });
     const details = containerEl.createEl("details", { cls: "ogds-advanced-details" });
-    details.createEl("summary", { text: "Advanced (Synced File Types & Diagnostics)" });
+    details.createEl("summary", { text: "Advanced (File Rules and Diagnostics)" });
     let draftFilter = readFilter(cfg);
-    const filterSetting = new import_obsidian2.Setting(details).setName("Synced file rules (filter.txt)").setDesc("Controls which file types and folders are included or ignored.").addTextArea((area) => {
+    const filterSetting = new import_obsidian2.Setting(details).setName("File rules (filter.txt)").setDesc("Sets which file types and folders the sync service includes or ignores.").addTextArea((area) => {
       area.inputEl.addClass("ogds-filter-textarea");
       area.setValue(draftFilter).onChange((val) => {
         draftFilter = val;
@@ -1631,31 +1631,31 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
           new import_obsidian2.Notice(e.message, 6e3);
           return;
         }
-        const n = new import_obsidian2.Notice("Applying new file rules\u2026", 0);
+        const n = new import_obsidian2.Notice("Saving and applying file rules\u2026", 0);
         const res = await runResync("newer");
         n.hide();
         new import_obsidian2.Notice(
-          res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
+          res.ok ? "File rules saved and applied." : `File rules saved, but sync failed: ${res.stderr.slice(0, 160)}`,
           res.ok ? 4e3 : 8e3
         );
         await this.plugin.refreshStatus(true);
       });
     });
-    const repairBtn = advActions.createEl("button", { text: "Repair Connection" });
+    const repairBtn = advActions.createEl("button", { text: "Repair Sync Service" });
     repairBtn.addEventListener("click", () => {
       void this.runGuarded(async () => {
-        const n = new import_obsidian2.Notice("Repairing sync baseline\u2026", 0);
+        const n = new import_obsidian2.Notice("Repairing sync service\u2026", 0);
         const res = await installDaemon(cfg, draftFilter, true, "newer");
         n.hide();
         new import_obsidian2.Notice(
-          res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
+          res.ok ? "Sync service repaired." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
           res.ok ? 4e3 : 8e3
         );
         await this.plugin.refreshStatus(true);
         this.display();
       });
     });
-    const logsBtn = advActions.createEl("button", { text: "View Recent Logs" });
+    const logsBtn = advActions.createEl("button", { text: "View Activity Log" });
     logsBtn.addEventListener("click", async () => {
       const logs = await readRecentLogs(40);
       new OutputModal(this.app, "Recent Sync Activity", logs).open();
@@ -1725,7 +1725,7 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
     });
     this.addCommand({
       id: "open-status-modal",
-      name: "Show status & controls",
+      name: "Show status and controls",
       callback: () => {
         new SyncControlModal(this.app, this).open();
       }
@@ -1739,21 +1739,21 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
     });
     this.addCommand({
       id: "restart-daemon",
-      name: "Restart background daemon",
+      name: "Restart sync service",
       callback: async () => {
         const res = await restartDaemon();
-        new import_obsidian3.Notice(res.ok ? "Google Drive sync daemon restarted." : `Restart failed: ${res.stderr.slice(0, 160)}`);
+        new import_obsidian3.Notice(res.ok ? "Sync service restarted." : `Restart failed: ${res.stderr.slice(0, 160)}`);
         await this.refreshStatus(true);
       }
     });
     this.addCommand({
       id: "toggle-daemon",
-      name: "Pause / resume background daemon",
+      name: "Pause or resume sync service",
       callback: async () => {
         const state = await getDaemonState();
         const res = state === "running" ? await stopDaemon() : await startDaemon();
         new import_obsidian3.Notice(
-          res.ok ? state === "running" ? "Google Drive sync daemon paused." : "Google Drive sync daemon started." : `Failed: ${res.stderr.slice(0, 160)}`
+          res.ok ? state === "running" ? "Sync service paused." : "Sync service started." : `Failed: ${res.stderr.slice(0, 160)}`
         );
         await this.refreshStatus(true);
       }
@@ -1810,7 +1810,7 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
         this.applyVisualState("stopped");
         this.textEl.setText("");
         this.textEl.style.display = "none";
-        const tip = "Google Drive Sync \u2014 Not set up yet (click to configure)";
+        const tip = "Google Drive Sync: Not installed. Click to open setup.";
         this.statusBarEl.setAttr("aria-label", tip);
         this.ribbonIconEl?.setAttr("aria-label", tip);
         return;
@@ -1820,7 +1820,7 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
         this.applyVisualState("stopped");
         this.textEl.setText("");
         this.textEl.style.display = "none";
-        const tip = `Google Drive Sync is active for another vault ("${otherName}")`;
+        const tip = `Google Drive Sync: Connected to another Obsidian vault ("${otherName}").`;
         this.statusBarEl.setAttr("aria-label", tip);
         this.ribbonIconEl?.setAttr("aria-label", tip);
         return;
@@ -1838,35 +1838,35 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
       const age = formatRelativeAge(status.lastOkEpoch);
       let visualState = "ok";
       let label = "";
-      let tooltip = `Google Drive Sync \u2014 Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
+      let tooltip = `Google Drive Sync: Connected (${cfg.REMOTE_ROOT}). Last sync: ${age}.`;
       if (this.isManualSyncing) {
         visualState = "syncing";
-        tooltip = `Google Drive Sync \u2014 Syncing ${cfg.REMOTE_ROOT}\u2026`;
+        tooltip = `Google Drive Sync: Syncing ${cfg.REMOTE_ROOT}.`;
       } else if (!this.cachedOnline || status.lastStatus === "offline") {
         visualState = "warn";
-        tooltip = `Google Drive Sync \u2014 Offline (last synced ${age})`;
+        tooltip = `Google Drive Sync: Offline. Last sync: ${age}.`;
       } else if (status.lastStatus === "error:oauth") {
         visualState = "error";
         label = "OAuth";
-        tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 OAuth token expired (click for details)";
+        tooltip = status.lastErrorSummary || "Google Drive Sync: Sign-in expired. Click for details.";
       } else if (status.lastStatus === "error:resync") {
         visualState = "error";
-        label = "Resync";
-        tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 Needs --resync (click for details)";
+        label = "Repair";
+        tooltip = status.lastErrorSummary || "Google Drive Sync: Sync service needs repair. Click for details.";
       } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
         visualState = "error";
         label = "Error";
-        tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 Error (click for details)";
+        tooltip = status.lastErrorSummary || "Google Drive Sync: Sync error. Click for details.";
       } else if (this.cachedDaemonState === "stopped") {
         visualState = "stopped";
-        tooltip = `Google Drive Sync \u2014 Paused (last synced ${age}; click to resume)`;
+        tooltip = `Google Drive Sync: Paused. Last sync: ${age}. Click to resume.`;
       } else if (status.conflicts.length > 0) {
         visualState = "warn";
         label = `${status.conflicts.length}`;
-        tooltip = `Google Drive Sync \u2014 ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
+        tooltip = `Google Drive Sync: ${status.conflicts.length} conflict file(s): ${status.conflicts.join(", ")}.`;
       } else if (!status.stateFileExists) {
         visualState = "warn";
-        tooltip = "Google Drive Sync \u2014 Waiting for first sync status from daemon";
+        tooltip = "Google Drive Sync: Waiting for first sync status.";
       }
       this.applyVisualState(visualState);
       if (label) {

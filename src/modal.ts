@@ -69,10 +69,10 @@ export class SyncControlModal extends Modal {
     if (installStatus === "not_installed" || !configExists()) {
       contentEl.createEl("h2", { text: "Google Drive Sync" });
       contentEl.createEl("p", {
-        text: "Google Drive Sync is not set up on this computer yet. Open Settings to connect this vault in 3 quick steps.",
+        text: "The sync service is not installed on this computer. Open Settings to connect this Obsidian vault in 3 steps.",
       });
       const row = contentEl.createDiv({ cls: "ogds-actions" });
-      const setupBtn = row.createEl("button", { text: "Open Setup Wizard", cls: "mod-cta" });
+      const setupBtn = row.createEl("button", { text: "Open Setup", cls: "mod-cta" });
       setupBtn.addEventListener("click", () => {
         this.close();
         this.plugin.openSettingsTab();
@@ -84,7 +84,7 @@ export class SyncControlModal extends Modal {
       const otherName = path.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
       contentEl.createEl("h2", { text: "Google Drive Sync" });
       contentEl.createEl("p", {
-        text: `Sync is currently active for "${otherName}" (${cfg.REMOTE_ROOT}), not this vault.`,
+        text: `The sync service is connected to the Obsidian vault "${otherName}" (${cfg.REMOTE_ROOT}), not this Obsidian vault.`,
       });
       const row = contentEl.createDiv({ cls: "ogds-actions" });
       const settingsBtn = row.createEl("button", { text: "Open Settings", cls: "mod-cta" });
@@ -122,8 +122,8 @@ export class SyncControlModal extends Modal {
       grid.createDiv({ cls: "ogds-grid-value", text: v });
     };
     addRow("Google Drive folder", cfg.REMOTE_ROOT);
-    addRow("Last synced", formatRelativeAge(status.lastOkEpoch));
-    addRow("Status", daemon === "running" ? `Active (checks every ${interval})` : "Paused");
+    addRow("Last sync", formatRelativeAge(status.lastOkEpoch));
+    addRow("Sync service", daemon === "running" ? `Active (checks Google Drive every ${interval})` : "Paused");
 
     if (status.lastErrorSummary && status.lastStatus.startsWith("error")) {
       contentEl.createDiv({
@@ -167,7 +167,7 @@ export class SyncControlModal extends Modal {
     // Conflicts section
     if (status.conflicts.length > 0) {
       const conflictsBox = contentEl.createDiv({ cls: "ogds-conflicts" });
-      conflictsBox.createEl("h4", { text: `Conflicts to Review (${status.conflicts.length})` });
+      conflictsBox.createEl("h4", { text: `Conflict Files (${status.conflicts.length})` });
       for (const relPath of status.conflicts) {
         const row = conflictsBox.createDiv({ cls: "ogds-conflict-item" });
         row.createSpan({ text: relPath });

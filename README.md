@@ -101,10 +101,10 @@ The color-coded Google Drive triangle icon appears in both the **status bar** an
 
 ## Command Palette Commands
 
-- `Google Drive Sync (rclone): Show status & controls` — Live status badge, Sync Now, Pause/Resume/Restart, Re-sync, clickable conflicts, and recent daemon logs
-- `Google Drive Sync (rclone): Sync now` — Immediate `obsidian-gdrive-sync` run
-- `Google Drive Sync (rclone): Restart background daemon` — Restarts `systemd --user` / `launchd`
-- `Google Drive Sync (rclone): Pause / resume background daemon` — Toggles background daemon off/on
+- `Google Drive Sync (rclone): Show status and controls` — Open status, Sync Now, Pause/Resume, conflict files, and recent activity log
+- `Google Drive Sync (rclone): Sync now` — Start an immediate sync
+- `Google Drive Sync (rclone): Restart sync service` — Restart the OS sync service (`systemd --user` or `launchd`)
+- `Google Drive Sync (rclone): Pause or resume sync service` — Stop or start the OS sync service
 
 ---
 
@@ -114,9 +114,9 @@ Once connected, **Settings → Google Drive Sync** switches to a clean dashboard
 
 - **One vault at a time (no accidental vault mixing):** If you open another vault while sync is active elsewhere, Settings shows a protective lock card (`Already Syncing "…"`) instead of overwriting or retargeting your sync.
 - **Root-Drive protection:** Syncing the bare root of Google Drive (`gdrive:`) is blocked in both the UI and CLI—a dedicated Drive subfolder is always required.
-- **Two simple everyday controls:** **Sync speed** (*Fast*, *Balanced*, *Battery Saver*) and **Maximum file size** (*10 MB – 100 MB*), applied immediately on change.
-- **Advanced section (collapsed by default):** Edit synced file rules (`filter.txt`), repair the sync baseline, or view recent logs—saving file rules automatically handles re-linking behind the scenes with zero `rclone` jargon.
-- **One-click updates:** When you update the plugin via BRAT, Settings detects if newer background scripts are bundled and shows **Update Background Helper**.
+- **Two simple everyday controls:** **Sync speed** (*Fast*, *Balanced*, *Battery Saver* — each explicitly showing AC power, battery, and Obsidian-closed intervals) and **Maximum file size** (*10 MB – 100 MB*), applied immediately on change.
+- **Advanced section (collapsed by default):** Edit file rules (`filter.txt`), repair the sync service, or view the activity log—saving file rules automatically updates the sync state with zero `rclone` jargon.
+- **One-click updates:** When you update the plugin via BRAT, Settings detects newer sync service scripts and shows **Update Sync Service**.
 
 ---
 

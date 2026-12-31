@@ -90,7 +90,7 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
     // Commands
     this.addCommand({
       id: "open-status-modal",
-      name: "Show status & controls",
+      name: "Show status and controls",
       callback: () => {
         new SyncControlModal(this.app, this).open();
       },
@@ -106,25 +106,25 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
 
     this.addCommand({
       id: "restart-daemon",
-      name: "Restart background daemon",
+      name: "Restart sync service",
       callback: async () => {
         const res = await restartDaemon();
-        new Notice(res.ok ? "Google Drive sync daemon restarted." : `Restart failed: ${res.stderr.slice(0, 160)}`);
+        new Notice(res.ok ? "Sync service restarted." : `Restart failed: ${res.stderr.slice(0, 160)}`);
         await this.refreshStatus(true);
       },
     });
 
     this.addCommand({
       id: "toggle-daemon",
-      name: "Pause / resume background daemon",
+      name: "Pause or resume sync service",
       callback: async () => {
         const state = await getDaemonState();
         const res = state === "running" ? await stopDaemon() : await startDaemon();
         new Notice(
           res.ok
             ? state === "running"
-              ? "Google Drive sync daemon paused."
-              : "Google Drive sync daemon started."
+              ? "Sync service paused."
+              : "Sync service started."
             : `Failed: ${res.stderr.slice(0, 160)}`
         );
         await this.refreshStatus(true);
@@ -191,7 +191,7 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
         this.applyVisualState("stopped");
         this.textEl.setText("");
         this.textEl.style.display = "none";
-        const tip = "Google Drive Sync — Not set up yet (click to configure)";
+        const tip = "Google Drive Sync: Not installed. Click to open setup.";
         this.statusBarEl.setAttr("aria-label", tip);
         this.ribbonIconEl?.setAttr("aria-label", tip);
         return;
@@ -203,7 +203,7 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
         this.applyVisualState("stopped");
         this.textEl.setText("");
         this.textEl.style.display = "none";
-        const tip = `Google Drive Sync is active for another vault ("${otherName}")`;
+        const tip = `Google Drive Sync: Connected to another Obsidian vault ("${otherName}").`;
         this.statusBarEl.setAttr("aria-label", tip);
         this.ribbonIconEl?.setAttr("aria-label", tip);
         return;
@@ -225,36 +225,36 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
       let visualState: StatusVisualState = "ok";
       // Icon-only by default (clean Minimal UI); compact label only for actionable errors/conflicts
       let label = "";
-      let tooltip = `Google Drive Sync — Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
+      let tooltip = `Google Drive Sync: Connected (${cfg.REMOTE_ROOT}). Last sync: ${age}.`;
 
       if (this.isManualSyncing) {
         visualState = "syncing";
-        tooltip = `Google Drive Sync — Syncing ${cfg.REMOTE_ROOT}…`;
+        tooltip = `Google Drive Sync: Syncing ${cfg.REMOTE_ROOT}.`;
       } else if (!this.cachedOnline || status.lastStatus === "offline") {
         visualState = "warn";
-        tooltip = `Google Drive Sync — Offline (last synced ${age})`;
+        tooltip = `Google Drive Sync: Offline. Last sync: ${age}.`;
       } else if (status.lastStatus === "error:oauth") {
         visualState = "error";
         label = "OAuth";
-        tooltip = status.lastErrorSummary || "Google Drive Sync — OAuth token expired (click for details)";
+        tooltip = status.lastErrorSummary || "Google Drive Sync: Sign-in expired. Click for details.";
       } else if (status.lastStatus === "error:resync") {
         visualState = "error";
-        label = "Resync";
-        tooltip = status.lastErrorSummary || "Google Drive Sync — Needs --resync (click for details)";
+        label = "Repair";
+        tooltip = status.lastErrorSummary || "Google Drive Sync: Sync service needs repair. Click for details.";
       } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
         visualState = "error";
         label = "Error";
-        tooltip = status.lastErrorSummary || "Google Drive Sync — Error (click for details)";
+        tooltip = status.lastErrorSummary || "Google Drive Sync: Sync error. Click for details.";
       } else if (this.cachedDaemonState === "stopped") {
         visualState = "stopped";
-        tooltip = `Google Drive Sync — Paused (last synced ${age}; click to resume)`;
+        tooltip = `Google Drive Sync: Paused. Last sync: ${age}. Click to resume.`;
       } else if (status.conflicts.length > 0) {
         visualState = "warn";
         label = `${status.conflicts.length}`;
-        tooltip = `Google Drive Sync — ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
+        tooltip = `Google Drive Sync: ${status.conflicts.length} conflict file(s): ${status.conflicts.join(", ")}.`;
       } else if (!status.stateFileExists) {
         visualState = "warn";
-        tooltip = "Google Drive Sync — Waiting for first sync status from daemon";
+        tooltip = "Google Drive Sync: Waiting for first sync status.";
       }
 
       this.applyVisualState(visualState);
