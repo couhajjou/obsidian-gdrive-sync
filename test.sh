@@ -377,6 +377,112 @@ else
     fail "uninstall.sh --remove-plugin cleanup check failed"
 fi
 
+# --- Test 15: Execute plugin's own JS installDaemon() / getDaemonInstallStatus() / uninstallDaemon() ---
+if command -v node >/dev/null 2>&1 && [[ -d "${SCRIPT_DIR}/node_modules/esbuild" ]]; then
+    JS_HOME="${TMP_ROOT}/js_home"
+    JS_RT="${TMP_ROOT}/js_rt"
+    JS_MOCK="${TMP_ROOT}/js_mock"
+    mkdir -p "${JS_HOME}" "${JS_RT}" "${JS_MOCK}"
+
+    # Mock systemctl so we never touch the host's live user systemd during the isolated JS test
+    cat > "${JS_MOCK}/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+    chmod +x "${JS_MOCK}/systemctl"
+
+    cat > "${TMP_ROOT}/build-backend-test.mjs" <<EOF
+import esbuild from "${SCRIPT_DIR}/node_modules/esbuild/lib/main.js";
+import * as fs from "fs";
+import * as path from "path";
+
+const rawAssetPlugin = {
+  name: "raw-asset",
+  setup(build) {
+    build.onResolve({ filter: /^raw:/ }, (args) => ({
+      path: path.resolve(args.resolveDir, args.path.slice(4)),
+      namespace: "raw-asset",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "raw-asset" }, async (args) => ({
+      contents: await fs.promises.readFile(args.path, "utf8"),
+      loader: "text",
+    }));
+  },
+};
+
+await esbuild.build({
+  entryPoints: ["${SCRIPT_DIR}/src/backend.ts"],
+  bundle: true,
+  plugins: [rawAssetPlugin],
+  platform: "node",
+  format: "cjs",
+  outfile: "${TMP_ROOT}/backend.cjs",
+});
+EOF
+    node "${TMP_ROOT}/build-backend-test.mjs"
+
+    HOME="${JS_HOME}" XDG_RUNTIME_DIR="${JS_RT}" PATH="${JS_MOCK}:${PATH}" node - "${TMP_ROOT}/backend.cjs" "${JS_HOME}" "${SCRIPT_DIR}" <<'NODE'
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const backend = require(process.argv[2]);
+const jsHome = process.argv[3];
+const repoDir = process.argv[4];
+
+(async () => {
+  // 1. Initially not installed
+  assert.strictEqual(backend.getDaemonInstallStatus(), "not_installed");
+
+  // 2. Run installDaemon() from JS
+  const vaultDir = path.join(jsHome, "MyVault");
+  const cfg = backend.readConfig(vaultDir);
+  cfg.REMOTE_ROOT = "gdrive:TestVault";
+  const filter = backend.readFilter(cfg);
+
+  const res = await backend.installDaemon(cfg, filter, false);
+  assert.strictEqual(res.ok, true, "installDaemon failed: " + res.stderr);
+  assert.strictEqual(backend.getDaemonInstallStatus(), "up_to_date");
+
+  // 3. Verify byte-for-byte parity with bin/ scripts & executable mode
+  const syncBin = path.join(jsHome, ".local/bin/obsidian-gdrive-sync");
+  const watchBin = path.join(jsHome, ".local/bin/obsidian-gdrive-watch");
+  assert.strictEqual(
+    fs.readFileSync(syncBin, "utf8"),
+    fs.readFileSync(path.join(repoDir, "bin/obsidian-gdrive-sync"), "utf8"),
+    "sync script mismatch"
+  );
+  assert.strictEqual(
+    fs.readFileSync(watchBin, "utf8"),
+    fs.readFileSync(path.join(repoDir, "bin/obsidian-gdrive-watch"), "utf8"),
+    "watch script mismatch"
+  );
+  assert.notStrictEqual(fs.statSync(syncBin).mode & 0o111, 0, "syncBin not executable");
+  assert.notStrictEqual(fs.statSync(watchBin).mode & 0o111, 0, "watchBin not executable");
+
+  // 4. Drift detection -> outdated -> one-click update back to up_to_date
+  fs.appendFileSync(syncBin, "\n# drift\n");
+  assert.strictEqual(backend.getDaemonInstallStatus(), "outdated");
+  const up = await backend.installDaemon(cfg, filter, false);
+  assert.strictEqual(up.ok, true);
+  assert.strictEqual(backend.getDaemonInstallStatus(), "up_to_date");
+
+  // 5. Create a vault note, run uninstallDaemon(), ensure vault & config.env survive
+  fs.writeFileSync(path.join(vaultDir, "note.md"), "# keep me\n");
+  const un = await backend.uninstallDaemon();
+  assert.strictEqual(un.ok, true);
+  assert.strictEqual(backend.getDaemonInstallStatus(), "not_installed");
+  assert.strictEqual(fs.existsSync(syncBin), false);
+  assert.strictEqual(fs.existsSync(watchBin), false);
+  assert.strictEqual(fs.existsSync(path.join(vaultDir, "note.md")), true);
+  assert.strictEqual(fs.existsSync(path.join(jsHome, ".config/obsidian-gdrive-sync/config.env")), true);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
+NODE
+    pass "Plugin JS installDaemon/getDaemonInstallStatus/uninstallDaemon verified end-to-end (byte-for-byte parity)"
+fi
+
 echo "---"
 echo "Test summary: ${PASS} passed, ${FAIL} failed."
 (( FAIL == 0 ))

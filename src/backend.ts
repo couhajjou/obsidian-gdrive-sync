@@ -50,19 +50,22 @@ export interface Prerequisites {
   installHint: string;
 }
 
-const DEFAULT_CONFIG: SyncConfig = {
-  REMOTE_ROOT: "gdrive:Vault",
-  VAULT_ROOT: path.join(os.homedir(), "Documents", "Obsidian", "DriveVault"),
-  FILTER_FILE: path.join(os.homedir(), ".config", "obsidian-gdrive-sync", "filter.txt"),
-  MAX_SIZE: "20M",
-  POLL_AC_OBSIDIAN: 10,
-  POLL_BAT_OBSIDIAN: 20,
-  POLL_BACKGROUND: 60,
-  DEBOUNCE_SECONDS: 3,
-  MAX_DEBOUNCE_SECONDS: 15,
-  BISYNC_TIMEOUT: "120s",
-  TRANSIENT_ALERT_THRESHOLD: 3,
-};
+function getDefaultConfig(): SyncConfig {
+  const home = os.homedir();
+  return {
+    REMOTE_ROOT: "gdrive:Vault",
+    VAULT_ROOT: path.join(home, "Documents", "Obsidian", "DriveVault"),
+    FILTER_FILE: path.join(home, ".config", "obsidian-gdrive-sync", "filter.txt"),
+    MAX_SIZE: "20M",
+    POLL_AC_OBSIDIAN: 10,
+    POLL_BAT_OBSIDIAN: 20,
+    POLL_BACKGROUND: 60,
+    DEBOUNCE_SECONDS: 3,
+    MAX_DEBOUNCE_SECONDS: 15,
+    BISYNC_TIMEOUT: "120s",
+    TRANSIENT_ALERT_THRESHOLD: 3,
+  };
+}
 
 export function isMacOS(): boolean {
   return process.platform === "darwin";
@@ -105,15 +108,15 @@ export function getPaths() {
 
 function buildChildEnv(): NodeJS.ProcessEnv {
   const home = os.homedir();
-  const extraPaths = [
+  const currentPath = process.env.PATH || "";
+  const fallbackPaths = [
     path.join(home, ".local", "bin"),
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/usr/bin",
     "/bin",
   ];
-  const currentPath = process.env.PATH || "";
-  const mergedPath = [...extraPaths, currentPath].filter(Boolean).join(":");
+  const mergedPath = [currentPath, ...fallbackPaths].filter(Boolean).join(":");
   return {
     ...process.env,
     HOME: home,
@@ -179,9 +182,10 @@ export function configExists(): boolean {
 
 export function readConfig(fallbackVaultRoot?: string): SyncConfig {
   const { configFile } = getPaths();
+  const defaults = getDefaultConfig();
   const cfg: SyncConfig = {
-    ...DEFAULT_CONFIG,
-    VAULT_ROOT: fallbackVaultRoot || DEFAULT_CONFIG.VAULT_ROOT,
+    ...defaults,
+    VAULT_ROOT: fallbackVaultRoot || defaults.VAULT_ROOT,
   };
   if (!fs.existsSync(configFile)) {
     return cfg;
