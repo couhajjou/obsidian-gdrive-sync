@@ -1575,10 +1575,10 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       ).open();
     });
     containerEl.createEl("h3", { text: "Preferences" });
-    new import_obsidian2.Setting(containerEl).setName("Sync speed").setDesc("Controls how often Google Drive is checked for remote edits (local saves always push within a few seconds).").addDropdown((dd) => {
-      dd.addOption("fast", "Fast \u2014 every 10s on power, 20s on battery (Recommended)");
-      dd.addOption("balanced", "Balanced \u2014 every 30s on power, 60s on battery");
-      dd.addOption("saver", "Battery Saver \u2014 every 60s");
+    new import_obsidian2.Setting(containerEl).setName("Sync speed").setDesc("How often Google Drive is checked while Obsidian is open vs. closed (your own edits always push within a few seconds).").addDropdown((dd) => {
+      dd.addOption("fast", "Fast \u2014 10s on power, 20s on battery, 1m when closed (Recommended)");
+      dd.addOption("balanced", "Balanced \u2014 30s on power, 1m on battery, 2m when closed");
+      dd.addOption("saver", "Battery Saver \u2014 1m on power, 2m on battery, 5m when closed");
       dd.setValue(detectSpeedPreset(cfg));
       dd.onChange(async (val) => {
         applySpeedPreset(cfg, val);
