@@ -1,8 +1,11 @@
-import { addIcon, Notice, Plugin } from "obsidian";
+import { addIcon, FileSystemAdapter, Notice, Plugin } from "obsidian";
+import * as path from "path";
 import {
   checkOnlineNow,
+  configExists,
   DaemonState,
   formatRelativeAge,
+  getDaemonInstallStatus,
   getDaemonState,
   readConfig,
   readSyncStatus,
@@ -34,6 +37,20 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
   private lastDaemonCheckMs = 0;
   private lastOnlineCheckMs = 0;
   private isManualSyncing = false;
+  private refreshing = false;
+
+  getCurrentVaultPath(): string {
+    const adapter = this.app.vault.adapter;
+    return adapter instanceof FileSystemAdapter ? adapter.getBasePath() : "";
+  }
+
+  openSettingsTab(): void {
+    const settingManager = (this.app as unknown as {
+      setting?: { open: () => void; openTabById: (id: string) => void };
+    }).setting;
+    settingManager?.open();
+    settingManager?.openTabById(this.manifest.id);
+  }
 
   async onload(): Promise<void> {
     addIcon(RIBBON_ICON_ID, GDRIVE_ICON_INNER_SVG);
@@ -162,67 +179,98 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
 
   async refreshStatus(forceCheck: boolean): Promise<void> {
     if (!this.statusIconEl || !this.textEl || !this.statusBarEl) return;
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      const openVault = this.getCurrentVaultPath();
+      const cfg = readConfig(openVault);
+      const installStatus = getDaemonInstallStatus();
 
-    const nowMs = Date.now();
-    if (forceCheck || nowMs - this.lastOnlineCheckMs >= 3000) {
-      this.lastOnlineCheckMs = nowMs;
-      this.cachedOnline = await checkOnlineNow();
-    }
-    if (forceCheck || nowMs - this.lastDaemonCheckMs >= 10000) {
-      this.lastDaemonCheckMs = nowMs;
-      this.cachedDaemonState = await getDaemonState();
-    }
+      // If not set up yet, show neutral grey icon prompting setup
+      if (installStatus === "not_installed" || !configExists()) {
+        this.applyVisualState("stopped");
+        this.textEl.setText("");
+        this.textEl.style.display = "none";
+        const tip = "Google Drive Sync — Not set up yet (click to configure)";
+        this.statusBarEl.setAttr("aria-label", tip);
+        this.ribbonIconEl?.setAttr("aria-label", tip);
+        return;
+      }
 
-    const cfg = readConfig();
-    const status = readSyncStatus(cfg.VAULT_ROOT);
-    const age = formatRelativeAge(status.lastOkEpoch);
+      // If daemon is syncing a DIFFERENT vault, never show green for this vault!
+      if (openVault && openVault.replace(/\/+$/, "") !== cfg.VAULT_ROOT.replace(/\/+$/, "")) {
+        const otherName = path.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
+        this.applyVisualState("stopped");
+        this.textEl.setText("");
+        this.textEl.style.display = "none";
+        const tip = `Google Drive Sync is active for another vault ("${otherName}")`;
+        this.statusBarEl.setAttr("aria-label", tip);
+        this.ribbonIconEl?.setAttr("aria-label", tip);
+        return;
+      }
 
-    let visualState: StatusVisualState = "ok";
-    // Icon-only by default (clean Minimal UI); compact label only for actionable errors/conflicts
-    let label = "";
-    let tooltip = `Google Drive Sync — Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
+      const nowMs = Date.now();
+      if (forceCheck || nowMs - this.lastOnlineCheckMs >= 3000) {
+        this.lastOnlineCheckMs = nowMs;
+        this.cachedOnline = await checkOnlineNow();
+      }
+      if (forceCheck || nowMs - this.lastDaemonCheckMs >= 10000) {
+        this.lastDaemonCheckMs = nowMs;
+        this.cachedDaemonState = await getDaemonState();
+      }
 
-    if (this.isManualSyncing) {
-      visualState = "syncing";
-      tooltip = `Google Drive Sync — Syncing ${cfg.REMOTE_ROOT}…`;
-    } else if (!this.cachedOnline || status.lastStatus === "offline") {
-      visualState = "warn";
-      tooltip = `Google Drive Sync — Offline (last synced ${age})`;
-    } else if (status.lastStatus === "error:oauth") {
-      visualState = "error";
-      label = "OAuth";
-      tooltip = status.lastErrorSummary || "Google Drive Sync — OAuth token expired (click for details)";
-    } else if (status.lastStatus === "error:resync") {
-      visualState = "error";
-      label = "Resync";
-      tooltip = status.lastErrorSummary || "Google Drive Sync — Needs --resync (click for details)";
-    } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
-      visualState = "error";
-      label = "Error";
-      tooltip = status.lastErrorSummary || "Google Drive Sync — Error (click for details)";
-    } else if (this.cachedDaemonState === "stopped") {
-      visualState = "stopped";
-      tooltip = `Google Drive Sync — Paused (last synced ${age}; click to resume)`;
-    } else if (status.conflicts.length > 0) {
-      visualState = "warn";
-      label = `${status.conflicts.length}`;
-      tooltip = `Google Drive Sync — ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
-    } else if (!status.stateFileExists) {
-      visualState = "warn";
-      tooltip = "Google Drive Sync — Waiting for first sync status from daemon";
-    }
+      const status = readSyncStatus(cfg.VAULT_ROOT);
+      const age = formatRelativeAge(status.lastOkEpoch);
 
-    this.applyVisualState(visualState);
-    if (label) {
-      this.textEl.setText(label);
-      this.textEl.style.display = "";
-    } else {
-      this.textEl.setText("");
-      this.textEl.style.display = "none";
-    }
-    this.statusBarEl.setAttr("aria-label", tooltip);
-    if (this.ribbonIconEl) {
-      this.ribbonIconEl.setAttr("aria-label", tooltip);
+      let visualState: StatusVisualState = "ok";
+      // Icon-only by default (clean Minimal UI); compact label only for actionable errors/conflicts
+      let label = "";
+      let tooltip = `Google Drive Sync — Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
+
+      if (this.isManualSyncing) {
+        visualState = "syncing";
+        tooltip = `Google Drive Sync — Syncing ${cfg.REMOTE_ROOT}…`;
+      } else if (!this.cachedOnline || status.lastStatus === "offline") {
+        visualState = "warn";
+        tooltip = `Google Drive Sync — Offline (last synced ${age})`;
+      } else if (status.lastStatus === "error:oauth") {
+        visualState = "error";
+        label = "OAuth";
+        tooltip = status.lastErrorSummary || "Google Drive Sync — OAuth token expired (click for details)";
+      } else if (status.lastStatus === "error:resync") {
+        visualState = "error";
+        label = "Resync";
+        tooltip = status.lastErrorSummary || "Google Drive Sync — Needs --resync (click for details)";
+      } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
+        visualState = "error";
+        label = "Error";
+        tooltip = status.lastErrorSummary || "Google Drive Sync — Error (click for details)";
+      } else if (this.cachedDaemonState === "stopped") {
+        visualState = "stopped";
+        tooltip = `Google Drive Sync — Paused (last synced ${age}; click to resume)`;
+      } else if (status.conflicts.length > 0) {
+        visualState = "warn";
+        label = `${status.conflicts.length}`;
+        tooltip = `Google Drive Sync — ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
+      } else if (!status.stateFileExists) {
+        visualState = "warn";
+        tooltip = "Google Drive Sync — Waiting for first sync status from daemon";
+      }
+
+      this.applyVisualState(visualState);
+      if (label) {
+        this.textEl.setText(label);
+        this.textEl.style.display = "";
+      } else {
+        this.textEl.setText("");
+        this.textEl.style.display = "none";
+      }
+      this.statusBarEl.setAttr("aria-label", tooltip);
+      if (this.ribbonIconEl) {
+        this.ribbonIconEl.setAttr("aria-label", tooltip);
+      }
+    } finally {
+      this.refreshing = false;
     }
   }
 }

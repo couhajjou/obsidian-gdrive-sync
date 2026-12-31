@@ -1,9 +1,12 @@
 import { App, Modal, Notice } from "obsidian";
+import * as path from "path";
 import {
   checkOnlineNow,
+  configExists,
   DaemonState,
   formatRelativeAge,
   getCurrentPollInterval,
+  getDaemonInstallStatus,
   getDaemonState,
   readConfig,
   readRecentLogs,
@@ -59,7 +62,39 @@ export class SyncControlModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
 
-    const cfg = readConfig();
+    const openVault = this.plugin.getCurrentVaultPath();
+    const cfg = readConfig(openVault);
+    const installStatus = getDaemonInstallStatus();
+
+    if (installStatus === "not_installed" || !configExists()) {
+      contentEl.createEl("h2", { text: "Google Drive Sync" });
+      contentEl.createEl("p", {
+        text: "Google Drive Sync is not set up on this computer yet. Open Settings to connect this vault in 3 quick steps.",
+      });
+      const row = contentEl.createDiv({ cls: "ogds-actions" });
+      const setupBtn = row.createEl("button", { text: "Open Setup Wizard", cls: "mod-cta" });
+      setupBtn.addEventListener("click", () => {
+        this.close();
+        this.plugin.openSettingsTab();
+      });
+      return;
+    }
+
+    if (openVault && openVault.replace(/\/+$/, "") !== cfg.VAULT_ROOT.replace(/\/+$/, "")) {
+      const otherName = path.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
+      contentEl.createEl("h2", { text: "Google Drive Sync" });
+      contentEl.createEl("p", {
+        text: `Sync is currently active for "${otherName}" (${cfg.REMOTE_ROOT}), not this vault.`,
+      });
+      const row = contentEl.createDiv({ cls: "ogds-actions" });
+      const settingsBtn = row.createEl("button", { text: "Open Settings", cls: "mod-cta" });
+      settingsBtn.addEventListener("click", () => {
+        this.close();
+        this.plugin.openSettingsTab();
+      });
+      return;
+    }
+
     const status = readSyncStatus(cfg.VAULT_ROOT);
     const [daemon, online, interval, logs] = await Promise.all([
       getDaemonState(),

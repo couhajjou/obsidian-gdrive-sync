@@ -34,7 +34,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var obsidian_gdrive_sync_default;
 var init_obsidian_gdrive_sync = __esm({
   "raw-asset:/home/couhajjou/repos/obsidian-gdrive-sync/bin/obsidian-gdrive-sync"() {
-    obsidian_gdrive_sync_default = '#!/usr/bin/env bash\nset -euo pipefail\n\n# obsidian-gdrive-sync \u2014 Resilient, filtered two-way Google Drive sync for Obsidian.\n# Compatible with Linux (Omarchy/Arch/Ubuntu/Fedora) and macOS (bash 3.2+).\n\nCONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"\n\n# Defaults (overridden by config.env, then by explicit OBSIDIAN_SYNC_* env vars)\nREMOTE_ROOT="gdrive:Vault"\nVAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"\nFILTER_FILE="${HOME}/.config/obsidian-gdrive-sync/filter.txt"\nMAX_SIZE="20M"\nBISYNC_TIMEOUT="120s"\nTRANSIENT_ALERT_THRESHOLD=3\n\nif [[ -f "${CONFIG_FILE}" ]]; then\n    # shellcheck disable=SC1090\n    source "${CONFIG_FILE}"\nfi\n\nREMOTE_ROOT="${OBSIDIAN_SYNC_REMOTE:-${REMOTE_ROOT}}"\nVAULT_ROOT="${OBSIDIAN_SYNC_VAULT:-${VAULT_ROOT}}"\nFILTER_FILE="${OBSIDIAN_SYNC_FILTER:-${FILTER_FILE}}"\nMAX_SIZE="${OBSIDIAN_SYNC_MAX_SIZE:-${MAX_SIZE}}"\nBISYNC_TIMEOUT="${OBSIDIAN_SYNC_TIMEOUT:-${BISYNC_TIMEOUT}}"\nTRANSIENT_ALERT_THRESHOLD="${OBSIDIAN_SYNC_TRANSIENT_THRESHOLD:-${TRANSIENT_ALERT_THRESHOLD}}"\n\nRUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"\nRUNTIME_BASE="${RUNTIME_BASE%/}"\nSTATE_DIR="${OBSIDIAN_SYNC_STATE_DIR:-${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}}"\nLOCK_FILE="${STATE_DIR}/sync.lock"\nLOCK_DIR="${STATE_DIR}/sync.lock.d"\nSTATUS_FILE="${STATE_DIR}/status.env"\nCONFLICTS_SEEN_FILE="${STATE_DIR}/conflicts.seen"\n\nRCLONE_BIN="${OBSIDIAN_SYNC_RCLONE_BIN:-rclone}"\nNOTIFY_BIN="${OBSIDIAN_SYNC_NOTIFY_BIN:-}"\nQUIET_OK="${OBSIDIAN_SYNC_QUIET_OK:-0}"\nSKIP_NET_CHECK="${OBSIDIAN_SYNC_SKIP_NET_CHECK:-0}"\nOS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"\n\nmkdir -p "${STATE_DIR}"\n\n# --- Portable lock (flock on Linux; atomic mkdir fallback on macOS) ---\nUSING_MKDIR_LOCK=0\nrelease_lock() {\n    if (( USING_MKDIR_LOCK == 1 )); then\n        rm -rf "${LOCK_DIR}" 2>/dev/null || true\n    fi\n}\n\nacquire_lock() {\n    if command -v flock >/dev/null 2>&1; then\n        exec 9>"${LOCK_FILE}"\n        flock -n 9\n        return $?\n    fi\n\n    if mkdir "${LOCK_DIR}" 2>/dev/null; then\n        printf \'%s\\n\' "$$" > "${LOCK_DIR}/pid"\n        USING_MKDIR_LOCK=1\n        trap release_lock EXIT INT TERM\n        return 0\n    fi\n\n    # Stale lock check if holder PID no longer exists\n    if [[ -f "${LOCK_DIR}/pid" ]]; then\n        local holder_pid\n        holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"\n        if [[ -n "${holder_pid}" ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then\n            rm -rf "${LOCK_DIR}" 2>/dev/null || true\n            if mkdir "${LOCK_DIR}" 2>/dev/null; then\n                printf \'%s\\n\' "$$" > "${LOCK_DIR}/pid"\n                USING_MKDIR_LOCK=1\n                trap release_lock EXIT INT TERM\n                return 0\n            fi\n        fi\n    fi\n    return 1\n}\n\n# --- State helpers ---\nLAST_STATUS="unknown"\nLAST_RUN_EPOCH=0\nLAST_OK_EPOCH=0\nFAIL_COUNT=0\nALERTED_KIND=""\nLAST_ERROR_SUMMARY=""\n\nload_state() {\n    if [[ -f "${STATUS_FILE}" ]]; then\n        while IFS=\'=\' read -r k v; do\n            case "${k}" in\n                LAST_STATUS) LAST_STATUS="${v}" ;;\n                LAST_RUN_EPOCH) LAST_RUN_EPOCH="${v}" ;;\n                LAST_OK_EPOCH) LAST_OK_EPOCH="${v}" ;;\n                FAIL_COUNT) FAIL_COUNT="${v}" ;;\n                ALERTED_KIND) ALERTED_KIND="${v}" ;;\n                LAST_ERROR_SUMMARY) LAST_ERROR_SUMMARY="${v}" ;;\n            esac\n        done < "${STATUS_FILE}"\n    fi\n}\n\nsave_state() {\n    local tmp="${STATUS_FILE}.tmp.$$"\n    local clean_err\n    clean_err="$(printf \'%s\' "${LAST_ERROR_SUMMARY}" | tr \'\\r\\n\' \'  \')"\n    {\n        printf \'LAST_STATUS=%s\\n\' "${LAST_STATUS}"\n        printf \'LAST_RUN_EPOCH=%s\\n\' "${LAST_RUN_EPOCH}"\n        printf \'LAST_OK_EPOCH=%s\\n\' "${LAST_OK_EPOCH}"\n        printf \'FAIL_COUNT=%s\\n\' "${FAIL_COUNT}"\n        printf \'ALERTED_KIND=%s\\n\' "${ALERTED_KIND}"\n        printf \'LAST_ERROR_SUMMARY=%s\\n\' "${clean_err}"\n    } > "${tmp}"\n    mv -f "${tmp}" "${STATUS_FILE}"\n}\n\nsend_notification() {\n    local urgency="$1"\n    local title="$2"\n    local body="$3"\n\n    if [[ -n "${NOTIFY_BIN}" ]]; then\n        if command -v "${NOTIFY_BIN}" >/dev/null 2>&1; then\n            "${NOTIFY_BIN}" -a "Obsidian Drive Sync" -u "${urgency}" "${title}" "${body}" >/dev/null 2>&1 || true\n        fi\n        return 0\n    fi\n\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v osascript >/dev/null 2>&1; then\n            osascript \\\n                -e \'on run {t, b}\' \\\n                -e \'display notification b with title t\' \\\n                -e \'end run\' \\\n                -- "${title}" "${body}" >/dev/null 2>&1 || true\n        fi\n    else\n        if command -v notify-send >/dev/null 2>&1; then\n            notify-send -a "Obsidian Drive Sync" -u "${urgency}" "${title}" "${body}" >/dev/null 2>&1 || true\n        fi\n    fi\n}\n\nhas_network() {\n    if [[ "${SKIP_NET_CHECK}" == "1" ]]; then\n        return 0\n    fi\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v route >/dev/null 2>&1; then\n            route -n get default >/dev/null 2>&1 || route -n get -inet6 default >/dev/null 2>&1\n            return $?\n        fi\n        return 0\n    fi\n    if command -v ip >/dev/null 2>&1; then\n        local routes\n        routes="$( (ip route show default 2>/dev/null || true; ip -6 route show default 2>/dev/null || true) | grep -v \'linkdown\' || true )"\n        [[ -n "${routes}" ]]\n        return $?\n    fi\n    return 0\n}\n\nclassify_error() {\n    local text="$1"\n    local rc="$2"\n\n    if printf \'%s\\n\' "${text}" | grep -qiE \'invalid_grant|token expired|empty token|couldn\'\\\'\'t fetch token|failed to create oauth client|oauth2:.*cannot fetch token|401 Unauthorized\'; then\n        echo "oauth"\n        return 0\n    fi\n    if printf \'%s\\n\' "${text}" | grep -qiE \'must run --resync|critical error|cannot find prior Path|prior lock file|max-delete|too many deletes|corrupt|Filter file.*changed|Bisync aborted|directory not found\'; then\n        echo "resync"\n        return 0\n    fi\n    if (( rc == 124 || rc == 137 )) || printf \'%s\\n\' "${text}" | grep -qiE \'timeout|timed out|connection reset|no such host|temporary failure|network is unreachable|TLS handshake|429|500|502|503|504|context deadline exceeded|EOF\'; then\n        echo "transient"\n        return 0\n    fi\n    echo "error"\n}\n\nalert_if_needed() {\n    local kind="$1"\n    local summary="$2"\n    local remote_name="${REMOTE_ROOT%%:*}"\n\n    case "${kind}" in\n        preflight)\n            if [[ "${ALERTED_KIND}" != "preflight" ]]; then\n                send_notification "critical" "Obsidian Drive Sync Blocked" "${summary}"\n                ALERTED_KIND="preflight"\n            fi\n            ;;\n        oauth)\n            if [[ "${ALERTED_KIND}" != "oauth" ]]; then\n                send_notification "critical" "Obsidian Drive OAuth Expired" "Google Drive authentication failed (${REMOTE_ROOT}). Run: rclone config reconnect ${remote_name}:"\n                ALERTED_KIND="oauth"\n            fi\n            ;;\n        resync)\n            if [[ "${ALERTED_KIND}" != "resync" ]]; then\n                send_notification "critical" "Obsidian Bisync Needs Attention" "Bisync aborted safely (${REMOTE_ROOT}): ${summary}. Check logs or run --resync."\n                ALERTED_KIND="resync"\n            fi\n            ;;\n        transient)\n            if (( FAIL_COUNT >= TRANSIENT_ALERT_THRESHOLD )) && [[ "${ALERTED_KIND}" != "transient" ]]; then\n                send_notification "normal" "Obsidian Drive Sync Failing (${FAIL_COUNT}x)" "Repeated network/API errors (${REMOTE_ROOT}): ${summary}"\n                ALERTED_KIND="transient"\n            fi\n            ;;\n        *)\n            if (( FAIL_COUNT >= 2 )) && [[ "${ALERTED_KIND}" != "error" ]]; then\n                send_notification "critical" "Obsidian Drive Sync Error" "Sync failed (${REMOTE_ROOT}): ${summary}"\n                ALERTED_KIND="error"\n            fi\n            ;;\n    esac\n}\n\nscan_conflicts() {\n    local current_tmp="${STATE_DIR}/conflicts.current.$$"\n    : > "${current_tmp}"\n    find "${VAULT_ROOT}" \\\n        \\( -path "${VAULT_ROOT}/.obsidian" -o -path "${VAULT_ROOT}/.git" \\) -prune \\\n        -o -type f -name \'*.conflict*\' -print 2>/dev/null | LC_ALL=C sort > "${current_tmp}" || true\n\n    touch "${CONFLICTS_SEEN_FILE}"\n\n    local list=""\n    local path rel\n    while IFS= read -r path; do\n        [[ -n "${path}" ]] || continue\n        if ! grep -Fxq "${path}" "${CONFLICTS_SEEN_FILE}"; then\n            rel="${path#"${VAULT_ROOT}/"}"\n            if [[ -n "${list}" ]]; then\n                list="${list}, ${rel}"\n            else\n                list="${rel}"\n            fi\n        fi\n    done < "${current_tmp}"\n\n    mv -f "${current_tmp}" "${CONFLICTS_SEEN_FILE}"\n\n    if [[ -n "${list}" ]]; then\n        echo "obsidian-gdrive-sync: conflict file(s) detected: ${list}" >&2\n        send_notification "normal" "Obsidian Drive Sync Conflict" "Review conflict copy: ${list}"\n    fi\n}\n\nprint_transfer_summary() {\n    local logfile="$1"\n    grep -E \'Copied|Deleted|Updated|Moved|Renamed|conflict\' "${logfile}" | while IFS= read -r line; do\n        echo "obsidian-gdrive-sync: ${line}"\n    done || true\n}\n\nextract_error_summary() {\n    local logfile="$1"\n    local line\n    line="$(grep -E \'CRITICAL|ERROR|NOTICE.*abort|invalid_grant|directory not found\' "${logfile}" | tail -n 1 || true)"\n    if [[ -z "${line}" ]]; then\n        line="$(tail -n 1 "${logfile}" || true)"\n    fi\n    printf \'%s\' "${line:0:180}"\n}\n\nrun_with_timeout() {\n    if command -v timeout >/dev/null 2>&1; then\n        timeout --kill-after=15s "${BISYNC_TIMEOUT}" "$@"\n    elif command -v gtimeout >/dev/null 2>&1; then\n        gtimeout --kill-after=15s "${BISYNC_TIMEOUT}" "$@"\n    else\n        "$@"\n    fi\n}\n\n# --- Main ---\nif ! acquire_lock; then\n    if [[ "${QUIET_OK}" != "1" ]]; then\n        echo "obsidian-gdrive-sync: another sync is already running; skipping." >&2\n    fi\n    exit 0\nfi\n\nload_state\nnow="$(date +%s)"\nLAST_RUN_EPOCH="${now}"\n\n# Hard safety preflight guards\nremote_subpath="${REMOTE_ROOT#*:}"\nremote_subpath="${remote_subpath#/}"\nremote_subpath="${remote_subpath%/}"\nif [[ "${REMOTE_ROOT}" != *:* || -z "${remote_subpath}" || "${remote_subpath}" == "." ]]; then\n    LAST_STATUS="preflight_error"\n    FAIL_COUNT=$((FAIL_COUNT + 1))\n    LAST_ERROR_SUMMARY="Refusing to sync entire Google Drive root (\'${REMOTE_ROOT}\'); specify a dedicated subfolder (e.g. gdrive:Vault)."\n    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2\n    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"\n    save_state\n    exit 2\nfi\n\nif [[ ! -s "${FILTER_FILE}" ]]; then\n    LAST_STATUS="preflight_error"\n    FAIL_COUNT=$((FAIL_COUNT + 1))\n    LAST_ERROR_SUMMARY="Filter file missing or empty: ${FILTER_FILE}"\n    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2\n    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"\n    save_state\n    exit 2\nfi\n\nif [[ ! -d "${VAULT_ROOT}" ]]; then\n    LAST_STATUS="preflight_error"\n    FAIL_COUNT=$((FAIL_COUNT + 1))\n    LAST_ERROR_SUMMARY="Vault root directory missing: ${VAULT_ROOT}"\n    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2\n    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"\n    save_state\n    exit 2\nfi\n\nif ! has_network; then\n    LAST_STATUS="offline"\n    save_state\n    exit 0\nfi\n\nCOMMON_ARGS=(\n    --fast-list\n    --resilient\n    --recover\n    --max-lock 2m\n    --retries 2\n    --low-level-retries 3\n    --timeout 30s\n    --contimeout 10s\n    --filter-from "${FILTER_FILE}"\n    --max-size "${MAX_SIZE}"\n    --conflict-resolve newer\n    --conflict-loser num\n    --stats 0\n    --log-level INFO\n)\n\nvault_log="${STATE_DIR}/vault.log"\n: > "${vault_log}"\n\nrc=0\nrun_with_timeout "${RCLONE_BIN}" bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" "${COMMON_ARGS[@]}" >"${vault_log}" 2>&1 || rc=$?\n\nprint_transfer_summary "${vault_log}"\nscan_conflicts\n\nif (( rc == 0 )); then\n    if [[ -n "${ALERTED_KIND}" ]]; then\n        send_notification "low" "Obsidian Drive Sync Recovered" "Two-way sync is healthy again (${REMOTE_ROOT})."\n    fi\n    LAST_STATUS="ok"\n    LAST_OK_EPOCH="$(date +%s)"\n    FAIL_COUNT=0\n    ALERTED_KIND=""\n    LAST_ERROR_SUMMARY=""\n    save_state\n    exit 0\nfi\n\n# If network went down mid-sync (e.g. Wi-Fi turned off), record offline cleanly instead of error\nif ! has_network; then\n    LAST_STATUS="offline"\n    save_state\n    exit 0\nfi\n\necho "obsidian-gdrive-sync: FAILED (exit ${rc}):" >&2\ntail -n 20 "${vault_log}" >&2\n\nerr_text="$(cat "${vault_log}")"\nerr_kind="$(classify_error "${err_text}" "${rc}")"\nerr_summary="$(extract_error_summary "${vault_log}")"\nif [[ -z "${err_summary}" ]]; then\n    err_summary="rclone bisync exited with code ${rc}"\nfi\n\nFAIL_COUNT=$((FAIL_COUNT + 1))\nLAST_STATUS="error:${err_kind}"\nLAST_ERROR_SUMMARY="${err_summary}"\nalert_if_needed "${err_kind}" "${err_summary}"\nsave_state\n\nexit "${rc}"\n';
+    obsidian_gdrive_sync_default = '#!/usr/bin/env bash\nset -euo pipefail\n\n# obsidian-gdrive-sync \u2014 Resilient, filtered two-way Google Drive sync for Obsidian.\n# Compatible with Linux (Omarchy/Arch/Ubuntu/Fedora) and macOS (bash 3.2+).\n\nCONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"\n\n# Defaults (overridden by config.env, then by explicit OBSIDIAN_SYNC_* env vars)\nREMOTE_ROOT="gdrive:Vault"\nVAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"\nFILTER_FILE="${HOME}/.config/obsidian-gdrive-sync/filter.txt"\nMAX_SIZE="20M"\nBISYNC_TIMEOUT="120s"\nTRANSIENT_ALERT_THRESHOLD=3\n\nif [[ -f "${CONFIG_FILE}" ]]; then\n    # shellcheck disable=SC1090\n    source "${CONFIG_FILE}"\nfi\n\nREMOTE_ROOT="${OBSIDIAN_SYNC_REMOTE:-${REMOTE_ROOT}}"\nVAULT_ROOT="${OBSIDIAN_SYNC_VAULT:-${VAULT_ROOT}}"\nFILTER_FILE="${OBSIDIAN_SYNC_FILTER:-${FILTER_FILE}}"\nMAX_SIZE="${OBSIDIAN_SYNC_MAX_SIZE:-${MAX_SIZE}}"\nBISYNC_TIMEOUT="${OBSIDIAN_SYNC_TIMEOUT:-${BISYNC_TIMEOUT}}"\nTRANSIENT_ALERT_THRESHOLD="${OBSIDIAN_SYNC_TRANSIENT_THRESHOLD:-${TRANSIENT_ALERT_THRESHOLD}}"\n\nOS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"\n\nif [[ -n "${OBSIDIAN_SYNC_STATE_DIR:-}" ]]; then\n    STATE_DIR="${OBSIDIAN_SYNC_STATE_DIR}"\nelif [[ "${OS_NAME}" == "Darwin" ]]; then\n    STATE_DIR="${HOME}/Library/Caches/obsidian-gdrive-sync"\nelse\n    RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp}"\n    RUNTIME_BASE="${RUNTIME_BASE%/}"\n    STATE_DIR="${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}"\nfi\n\nLOCK_FILE="${STATE_DIR}/sync.lock"\nLOCK_DIR="${STATE_DIR}/sync.lock.d"\nSTATUS_FILE="${STATE_DIR}/status.env"\nCONFLICTS_SEEN_FILE="${STATE_DIR}/conflicts.seen"\n\nRCLONE_BIN="${OBSIDIAN_SYNC_RCLONE_BIN:-rclone}"\nNOTIFY_BIN="${OBSIDIAN_SYNC_NOTIFY_BIN:-}"\nQUIET_OK="${OBSIDIAN_SYNC_QUIET_OK:-0}"\nSKIP_NET_CHECK="${OBSIDIAN_SYNC_SKIP_NET_CHECK:-0}"\n\nmkdir -p "${STATE_DIR}"\n\n# --- Portable lock (flock on Linux; atomic mkdir fallback on macOS) ---\nUSING_MKDIR_LOCK=0\nrelease_lock() {\n    if (( USING_MKDIR_LOCK == 1 )); then\n        rm -rf "${LOCK_DIR}" 2>/dev/null || true\n    fi\n}\n\nacquire_lock() {\n    if command -v flock >/dev/null 2>&1; then\n        exec 9>"${LOCK_FILE}"\n        flock -n 9\n        return $?\n    fi\n\n    if mkdir "${LOCK_DIR}" 2>/dev/null; then\n        printf \'%s\\n\' "$$" > "${LOCK_DIR}/pid"\n        USING_MKDIR_LOCK=1\n        trap release_lock EXIT INT TERM\n        return 0\n    fi\n\n    # Stale lock check if holder PID no longer exists\n    if [[ -f "${LOCK_DIR}/pid" ]]; then\n        local holder_pid\n        holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"\n        if [[ -n "${holder_pid}" ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then\n            rm -rf "${LOCK_DIR}" 2>/dev/null || true\n            if mkdir "${LOCK_DIR}" 2>/dev/null; then\n                printf \'%s\\n\' "$$" > "${LOCK_DIR}/pid"\n                USING_MKDIR_LOCK=1\n                trap release_lock EXIT INT TERM\n                return 0\n            fi\n        fi\n    fi\n    return 1\n}\n\n# --- State helpers ---\nLAST_STATUS="unknown"\nLAST_RUN_EPOCH=0\nLAST_OK_EPOCH=0\nFAIL_COUNT=0\nALERTED_KIND=""\nLAST_ERROR_SUMMARY=""\n\nload_state() {\n    if [[ -f "${STATUS_FILE}" ]]; then\n        while IFS=\'=\' read -r k v; do\n            case "${k}" in\n                LAST_STATUS) LAST_STATUS="${v}" ;;\n                LAST_RUN_EPOCH) LAST_RUN_EPOCH="${v}" ;;\n                LAST_OK_EPOCH) LAST_OK_EPOCH="${v}" ;;\n                FAIL_COUNT) FAIL_COUNT="${v}" ;;\n                ALERTED_KIND) ALERTED_KIND="${v}" ;;\n                LAST_ERROR_SUMMARY) LAST_ERROR_SUMMARY="${v}" ;;\n            esac\n        done < "${STATUS_FILE}"\n    fi\n}\n\nsave_state() {\n    local tmp="${STATUS_FILE}.tmp.$$"\n    local clean_err\n    clean_err="$(printf \'%s\' "${LAST_ERROR_SUMMARY}" | tr \'\\r\\n\' \'  \')"\n    {\n        printf \'LAST_STATUS=%s\\n\' "${LAST_STATUS}"\n        printf \'LAST_RUN_EPOCH=%s\\n\' "${LAST_RUN_EPOCH}"\n        printf \'LAST_OK_EPOCH=%s\\n\' "${LAST_OK_EPOCH}"\n        printf \'FAIL_COUNT=%s\\n\' "${FAIL_COUNT}"\n        printf \'ALERTED_KIND=%s\\n\' "${ALERTED_KIND}"\n        printf \'LAST_ERROR_SUMMARY=%s\\n\' "${clean_err}"\n    } > "${tmp}"\n    mv -f "${tmp}" "${STATUS_FILE}"\n}\n\nsend_notification() {\n    local urgency="$1"\n    local title="$2"\n    local body="$3"\n\n    if [[ -n "${NOTIFY_BIN}" ]]; then\n        if command -v "${NOTIFY_BIN}" >/dev/null 2>&1; then\n            "${NOTIFY_BIN}" -a "Obsidian Drive Sync" -u "${urgency}" "${title}" "${body}" >/dev/null 2>&1 || true\n        fi\n        return 0\n    fi\n\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v osascript >/dev/null 2>&1; then\n            osascript \\\n                -e \'on run {t, b}\' \\\n                -e \'display notification b with title t\' \\\n                -e \'end run\' \\\n                -- "${title}" "${body}" >/dev/null 2>&1 || true\n        fi\n    else\n        if command -v notify-send >/dev/null 2>&1; then\n            notify-send -a "Obsidian Drive Sync" -u "${urgency}" "${title}" "${body}" >/dev/null 2>&1 || true\n        fi\n    fi\n}\n\nhas_network() {\n    if [[ "${SKIP_NET_CHECK}" == "1" ]]; then\n        return 0\n    fi\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v route >/dev/null 2>&1; then\n            route -n get default >/dev/null 2>&1 || route -n get -inet6 default >/dev/null 2>&1\n            return $?\n        fi\n        return 0\n    fi\n    if command -v ip >/dev/null 2>&1; then\n        local routes\n        routes="$( (ip route show default 2>/dev/null || true; ip -6 route show default 2>/dev/null || true) | grep -v \'linkdown\' || true )"\n        [[ -n "${routes}" ]]\n        return $?\n    fi\n    return 0\n}\n\nclassify_error() {\n    local text="$1"\n    local rc="$2"\n\n    if printf \'%s\\n\' "${text}" | grep -qiE \'invalid_grant|token expired|empty token|couldn\'\\\'\'t fetch token|failed to create oauth client|oauth2:.*cannot fetch token|401 Unauthorized\'; then\n        echo "oauth"\n        return 0\n    fi\n    if printf \'%s\\n\' "${text}" | grep -qiE \'must run --resync|critical error|cannot find prior Path|prior lock file|max-delete|too many deletes|corrupt|Filter file.*changed|Bisync aborted|directory not found\'; then\n        echo "resync"\n        return 0\n    fi\n    if (( rc == 124 || rc == 137 )) || printf \'%s\\n\' "${text}" | grep -qiE \'timeout|timed out|connection reset|no such host|temporary failure|network is unreachable|TLS handshake|429|500|502|503|504|context deadline exceeded|EOF\'; then\n        echo "transient"\n        return 0\n    fi\n    echo "error"\n}\n\nalert_if_needed() {\n    local kind="$1"\n    local summary="$2"\n    local remote_name="${REMOTE_ROOT%%:*}"\n\n    case "${kind}" in\n        preflight)\n            if [[ "${ALERTED_KIND}" != "preflight" ]]; then\n                send_notification "critical" "Obsidian Drive Sync Blocked" "${summary}"\n                ALERTED_KIND="preflight"\n            fi\n            ;;\n        oauth)\n            if [[ "${ALERTED_KIND}" != "oauth" ]]; then\n                send_notification "critical" "Obsidian Drive OAuth Expired" "Google Drive authentication failed (${REMOTE_ROOT}). Run: rclone config reconnect ${remote_name}:"\n                ALERTED_KIND="oauth"\n            fi\n            ;;\n        resync)\n            if [[ "${ALERTED_KIND}" != "resync" ]]; then\n                send_notification "critical" "Obsidian Bisync Needs Attention" "Bisync aborted safely (${REMOTE_ROOT}): ${summary}. Check logs or run --resync."\n                ALERTED_KIND="resync"\n            fi\n            ;;\n        transient)\n            if (( FAIL_COUNT >= TRANSIENT_ALERT_THRESHOLD )) && [[ "${ALERTED_KIND}" != "transient" ]]; then\n                send_notification "normal" "Obsidian Drive Sync Failing (${FAIL_COUNT}x)" "Repeated network/API errors (${REMOTE_ROOT}): ${summary}"\n                ALERTED_KIND="transient"\n            fi\n            ;;\n        *)\n            if (( FAIL_COUNT >= 2 )) && [[ "${ALERTED_KIND}" != "error" ]]; then\n                send_notification "critical" "Obsidian Drive Sync Error" "Sync failed (${REMOTE_ROOT}): ${summary}"\n                ALERTED_KIND="error"\n            fi\n            ;;\n    esac\n}\n\nscan_conflicts() {\n    local current_tmp="${STATE_DIR}/conflicts.current.$$"\n    : > "${current_tmp}"\n    find "${VAULT_ROOT}" \\\n        \\( -path "${VAULT_ROOT}/.obsidian" -o -path "${VAULT_ROOT}/.git" \\) -prune \\\n        -o -type f -name \'*.conflict*\' -print 2>/dev/null | LC_ALL=C sort > "${current_tmp}" || true\n\n    touch "${CONFLICTS_SEEN_FILE}"\n\n    local list=""\n    local path rel\n    while IFS= read -r path; do\n        [[ -n "${path}" ]] || continue\n        if ! grep -Fxq "${path}" "${CONFLICTS_SEEN_FILE}"; then\n            rel="${path#"${VAULT_ROOT}/"}"\n            if [[ -n "${list}" ]]; then\n                list="${list}, ${rel}"\n            else\n                list="${rel}"\n            fi\n        fi\n    done < "${current_tmp}"\n\n    mv -f "${current_tmp}" "${CONFLICTS_SEEN_FILE}"\n\n    if [[ -n "${list}" ]]; then\n        echo "obsidian-gdrive-sync: conflict file(s) detected: ${list}" >&2\n        send_notification "normal" "Obsidian Drive Sync Conflict" "Review conflict copy: ${list}"\n    fi\n}\n\nprint_transfer_summary() {\n    local logfile="$1"\n    grep -E \'Copied|Deleted|Updated|Moved|Renamed|conflict\' "${logfile}" | while IFS= read -r line; do\n        echo "obsidian-gdrive-sync: ${line}"\n    done || true\n}\n\nextract_error_summary() {\n    local logfile="$1"\n    local line\n    line="$(grep -E \'CRITICAL|ERROR|NOTICE.*abort|invalid_grant|directory not found\' "${logfile}" | tail -n 1 || true)"\n    if [[ -z "${line}" ]]; then\n        line="$(tail -n 1 "${logfile}" || true)"\n    fi\n    printf \'%s\' "${line:0:180}"\n}\n\nrun_with_timeout() {\n    if command -v timeout >/dev/null 2>&1; then\n        timeout --kill-after=15s "${BISYNC_TIMEOUT}" "$@"\n    elif command -v gtimeout >/dev/null 2>&1; then\n        gtimeout --kill-after=15s "${BISYNC_TIMEOUT}" "$@"\n    else\n        "$@"\n    fi\n}\n\n# --- Main ---\nif ! acquire_lock; then\n    if [[ "${QUIET_OK}" != "1" ]]; then\n        echo "obsidian-gdrive-sync: another sync is already running; skipping." >&2\n    fi\n    exit 0\nfi\n\nload_state\nnow="$(date +%s)"\nLAST_RUN_EPOCH="${now}"\n\n# Hard safety preflight guards\nremote_subpath="${REMOTE_ROOT#*:}"\nremote_subpath="${remote_subpath#/}"\nremote_subpath="${remote_subpath%/}"\nif [[ "${REMOTE_ROOT}" != *:* || -z "${remote_subpath}" || "${remote_subpath}" == "." ]]; then\n    LAST_STATUS="preflight_error"\n    FAIL_COUNT=$((FAIL_COUNT + 1))\n    LAST_ERROR_SUMMARY="Refusing to sync entire Google Drive root (\'${REMOTE_ROOT}\'); specify a dedicated subfolder (e.g. gdrive:Vault)."\n    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2\n    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"\n    save_state\n    exit 2\nfi\n\nif [[ ! -s "${FILTER_FILE}" ]]; then\n    LAST_STATUS="preflight_error"\n    FAIL_COUNT=$((FAIL_COUNT + 1))\n    LAST_ERROR_SUMMARY="Filter file missing or empty: ${FILTER_FILE}"\n    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2\n    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"\n    save_state\n    exit 2\nfi\n\nif [[ ! -d "${VAULT_ROOT}" ]]; then\n    LAST_STATUS="preflight_error"\n    FAIL_COUNT=$((FAIL_COUNT + 1))\n    LAST_ERROR_SUMMARY="Vault root directory missing: ${VAULT_ROOT}"\n    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2\n    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"\n    save_state\n    exit 2\nfi\n\nif ! has_network; then\n    LAST_STATUS="offline"\n    save_state\n    exit 0\nfi\n\nCOMMON_ARGS=(\n    --fast-list\n    --resilient\n    --recover\n    --max-lock 2m\n    --retries 2\n    --low-level-retries 3\n    --timeout 30s\n    --contimeout 10s\n    --filter-from "${FILTER_FILE}"\n    --max-size "${MAX_SIZE}"\n    --conflict-resolve newer\n    --conflict-loser num\n    --stats 0\n    --log-level INFO\n)\n\nvault_log="${STATE_DIR}/vault.log"\n: > "${vault_log}"\n\nrc=0\nrun_with_timeout "${RCLONE_BIN}" bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" "${COMMON_ARGS[@]}" >"${vault_log}" 2>&1 || rc=$?\n\nprint_transfer_summary "${vault_log}"\nscan_conflicts\n\nif (( rc == 0 )); then\n    if [[ -n "${ALERTED_KIND}" ]]; then\n        send_notification "low" "Obsidian Drive Sync Recovered" "Two-way sync is healthy again (${REMOTE_ROOT})."\n    fi\n    LAST_STATUS="ok"\n    LAST_OK_EPOCH="$(date +%s)"\n    FAIL_COUNT=0\n    ALERTED_KIND=""\n    LAST_ERROR_SUMMARY=""\n    save_state\n    exit 0\nfi\n\n# If network went down mid-sync (e.g. Wi-Fi turned off), record offline cleanly instead of error\nif ! has_network; then\n    LAST_STATUS="offline"\n    save_state\n    exit 0\nfi\n\necho "obsidian-gdrive-sync: FAILED (exit ${rc}):" >&2\ntail -n 20 "${vault_log}" >&2\n\nerr_text="$(cat "${vault_log}")"\nerr_kind="$(classify_error "${err_text}" "${rc}")"\nerr_summary="$(extract_error_summary "${vault_log}")"\nif [[ -z "${err_summary}" ]]; then\n    err_summary="rclone bisync exited with code ${rc}"\nfi\n\nFAIL_COUNT=$((FAIL_COUNT + 1))\nLAST_STATUS="error:${err_kind}"\nLAST_ERROR_SUMMARY="${err_summary}"\nalert_if_needed "${err_kind}" "${err_summary}"\nsave_state\n\nexit "${rc}"\n';
   }
 });
 
@@ -42,7 +42,7 @@ var init_obsidian_gdrive_sync = __esm({
 var obsidian_gdrive_watch_default;
 var init_obsidian_gdrive_watch = __esm({
   "raw-asset:/home/couhajjou/repos/obsidian-gdrive-sync/bin/obsidian-gdrive-watch"() {
-    obsidian_gdrive_watch_default = '#!/usr/bin/env bash\nset -euo pipefail\n\n# obsidian-gdrive-watch \u2014 Unified adaptive two-way sync daemon for Obsidian.\n#   - Local -> Drive: instant filesystem watcher (inotifywait on Linux, fswatch on macOS)\n#   - Drive -> Local: adaptive polling based on Obsidian & AC power state\n# Compatible with Linux (Omarchy/Arch/Ubuntu/Fedora) and macOS (bash 3.2+).\n\nCONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"\n\nVAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"\nDEBOUNCE_SECONDS=3\nMAX_DEBOUNCE_SECONDS=15\nPOLL_AC_OBSIDIAN=10\nPOLL_BAT_OBSIDIAN=20\nPOLL_BACKGROUND=60\n\nif [[ -f "${CONFIG_FILE}" ]]; then\n    # shellcheck disable=SC1090\n    source "${CONFIG_FILE}"\nfi\n\nVAULT_ROOT="${OBSIDIAN_SYNC_VAULT:-${VAULT_ROOT}}"\nSYNC_SCRIPT="${OBSIDIAN_SYNC_SCRIPT:-${HOME}/.local/bin/obsidian-gdrive-sync}"\nDEBOUNCE_SECONDS="${OBSIDIAN_SYNC_DEBOUNCE:-${DEBOUNCE_SECONDS}}"\nMAX_DEBOUNCE_SECONDS="${OBSIDIAN_SYNC_MAX_DEBOUNCE:-${MAX_DEBOUNCE_SECONDS}}"\nPOLL_AC_OBSIDIAN="${OBSIDIAN_SYNC_POLL_AC_OBSIDIAN:-${POLL_AC_OBSIDIAN}}"\nPOLL_BAT_OBSIDIAN="${OBSIDIAN_SYNC_POLL_BAT_OBSIDIAN:-${POLL_BAT_OBSIDIAN}}"\nPOLL_BACKGROUND="${OBSIDIAN_SYNC_POLL_BACKGROUND:-${POLL_BACKGROUND}}"\nOS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"\n\nEXCLUDE_REGEX=\'(/\\.obsidian(/|$)|/\\.git(/|$)|/recordings(/|$)|/_TO_TRASH(/|$)|\\.partial$|\\.tmp$|~$)\'\n\nis_tracked_file() {\n    local path="$1"\n    local lower\n    case "${path}" in\n        */.obsidian/*|*/.git/*|*/recordings/*|*/_TO_TRASH/*) return 1 ;;\n    esac\n    lower="$(printf \'%s\' "${path}" | tr \'[:upper:]\' \'[:lower:]\')"\n    case "${lower}" in\n        *.md|*.pdf|*.jsonl|*.yaml|*.yml|*.json) return 0 ;;\n        *) return 1 ;;\n    esac\n}\n\nis_obsidian_running() {\n    if [[ -n "${OBSIDIAN_SYNC_FORCE_OBSIDIAN:-}" ]]; then\n        [[ "${OBSIDIAN_SYNC_FORCE_OBSIDIAN}" == "1" ]]\n        return $?\n    fi\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        pgrep -x Obsidian >/dev/null 2>&1 || pgrep -f \'Obsidian\\.app\' >/dev/null 2>&1\n        return $?\n    fi\n    pgrep -f \'/obsidian/app\\.asar|/obsidian\\.asar|/bin/obsidian|Obsidian\\.AppImage|md\\.obsidian\\.Obsidian\' >/dev/null 2>&1\n}\n\nis_on_ac_power() {\n    if [[ -n "${OBSIDIAN_SYNC_FORCE_AC:-}" ]]; then\n        [[ "${OBSIDIAN_SYNC_FORCE_AC}" == "1" ]]\n        return $?\n    fi\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v pmset >/dev/null 2>&1; then\n            local batt\n            batt="$(pmset -g batt 2>/dev/null || true)"\n            if printf \'%s\\n\' "${batt}" | grep -q \'Battery Power\'; then\n                return 1\n            fi\n        fi\n        # Desktop Macs (e.g. Mac mini) and AC-connected MacBooks report AC\n        return 0\n    fi\n    local ps found_mains=0\n    for ps in /sys/class/power_supply/*; do\n        [[ -f "${ps}/type" && -f "${ps}/online" ]] || continue\n        if [[ "$(cat "${ps}/type" 2>/dev/null || true)" == "Mains" ]]; then\n            found_mains=1\n            if [[ "$(cat "${ps}/online" 2>/dev/null || true)" == "1" ]]; then\n                return 0\n            fi\n        fi\n    done\n    if (( found_mains == 0 )); then\n        return 0\n    fi\n    return 1\n}\n\ncompute_poll_interval() {\n    if is_obsidian_running; then\n        if is_on_ac_power; then\n            echo "${POLL_AC_OBSIDIAN}"\n        else\n            echo "${POLL_BAT_OBSIDIAN}"\n        fi\n    else\n        echo "${POLL_BACKGROUND}"\n    fi\n}\n\nif [[ "${1:-}" == "--print-interval" ]]; then\n    compute_poll_interval\n    exit 0\nfi\n\nRUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"\nRUNTIME_BASE="${RUNTIME_BASE%/}"\nSTATE_DIR="${OBSIDIAN_SYNC_STATE_DIR:-${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}}"\nmkdir -p "${STATE_DIR}"\nFIFO_PATH="${STATE_DIR}/watch.$$.fifo"\n\nWATCHER_PID=""\nSTOPPING=0\n\ncleanup() {\n    if [[ -n "${WATCHER_PID}" ]]; then\n        kill "${WATCHER_PID}" 2>/dev/null || true\n        wait "${WATCHER_PID}" 2>/dev/null || true\n    fi\n    rm -f "${FIFO_PATH}" 2>/dev/null || true\n}\n\non_signal() {\n    STOPPING=1\n    cleanup\n    exit 0\n}\n\ntrap cleanup EXIT\ntrap on_signal INT TERM\n\nstart_watcher() {\n    rm -f "${FIFO_PATH}"\n    mkfifo "${FIFO_PATH}"\n\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v fswatch >/dev/null 2>&1; then\n            fswatch -r \\\n                --exclude \'/\\.obsidian(/|$)\' \\\n                --exclude \'/\\.git(/|$)\' \\\n                --exclude \'/recordings(/|$)\' \\\n                --exclude \'/_TO_TRASH(/|$)\' \\\n                --exclude \'\\.partial$\' \\\n                --exclude \'\\.tmp$\' \\\n                --exclude \'~$\' \\\n                --event Created --event Updated --event Removed --event Renamed \\\n                "${VAULT_ROOT}" > "${FIFO_PATH}" &\n            WATCHER_PID=$!\n            return 0\n        fi\n    else\n        if command -v inotifywait >/dev/null 2>&1; then\n            inotifywait -m -r -q \\\n                --exclude "${EXCLUDE_REGEX}" \\\n                -e close_write,moved_to,moved_from,delete \\\n                --format \'%w%f\' \\\n                "${VAULT_ROOT}" > "${FIFO_PATH}" &\n            WATCHER_PID=$!\n            return 0\n        fi\n    fi\n\n    echo "obsidian-gdrive-watch: no native file watcher found (install inotify-tools on Linux or fswatch on macOS); falling back to polling only." >&2\n    return 1\n}\n\necho "obsidian-gdrive-watch: starting adaptive daemon on ${VAULT_ROOT} (AC+Obsidian=${POLL_AC_OBSIDIAN}s, Bat+Obsidian=${POLL_BAT_OBSIDIAN}s, Bg=${POLL_BACKGROUND}s, debounce=${DEBOUNCE_SECONDS}s)"\n\nHAS_WATCHER=0\nif start_watcher; then\n    HAS_WATCHER=1\n    exec 3< "${FIFO_PATH}"\nfi\n\n# Initial sync on daemon startup\nOBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\nLAST_SYNC_END_EPOCH="$(date +%s)"\n\n# Polling-only fallback loop if neither inotifywait nor fswatch is installed\nif (( HAS_WATCHER == 0 )); then\n    while true; do\n        poll_sec="$(compute_poll_interval)"\n        sleep "${poll_sec}" &\n        wait $! || true\n        if (( STOPPING == 1 )); then exit 0; fi\n        OBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\n    done\nfi\n\nnext_poll_epoch=$(( $(date +%s) + $(compute_poll_interval) ))\n\nwhile true; do\n    now="$(date +%s)"\n    poll_sec="$(compute_poll_interval)"\n    if (( next_poll_epoch > now + poll_sec )); then\n        next_poll_epoch=$(( now + poll_sec ))\n    fi\n\n    remaining=$(( next_poll_epoch - now ))\n    if (( remaining < 1 )); then\n        remaining=1\n    fi\n\n    changed_path=""\n    read_rc=0\n    IFS= read -r -t "${remaining}" changed_path <&3 || read_rc=$?\n\n    if (( read_rc == 0 )); then\n        # Ignore events emitted within 1s of our own rclone sync finishing\n        now_ev="$(date +%s)"\n        if (( now_ev - LAST_SYNC_END_EPOCH <= 1 )); then\n            continue\n        fi\n        if ! is_tracked_file "${changed_path}"; then\n            continue\n        fi\n\n        # Debounce rapid saves (bounded by MAX_DEBOUNCE_SECONDS, integer timeouts for bash 3.2)\n        debounce_deadline=$(( $(date +%s) + MAX_DEBOUNCE_SECONDS ))\n        while true; do\n            now_d="$(date +%s)"\n            left_d=$(( debounce_deadline - now_d ))\n            if (( left_d <= 0 )); then\n                break\n            fi\n            wait_d="${DEBOUNCE_SECONDS}"\n            if (( left_d < wait_d )); then\n                wait_d="${left_d}"\n            fi\n            if ! IFS= read -r -t "${wait_d}" _ <&3; then\n                break\n            fi\n        done\n\n        echo "obsidian-gdrive-watch: local change (${changed_path#"${VAULT_ROOT}/"}), syncing..."\n        OBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\n        LAST_SYNC_END_EPOCH="$(date +%s)"\n        next_poll_epoch=$(( LAST_SYNC_END_EPOCH + $(compute_poll_interval) ))\n    elif (( read_rc > 128 )); then\n        OBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\n        LAST_SYNC_END_EPOCH="$(date +%s)"\n        next_poll_epoch=$(( LAST_SYNC_END_EPOCH + $(compute_poll_interval) ))\n    else\n        if (( STOPPING == 1 )); then\n            exit 0\n        fi\n        echo "obsidian-gdrive-watch: watcher stream ended unexpectedly (rc=${read_rc}); exiting for restart." >&2\n        exit 1\n    fi\ndone\n';
+    obsidian_gdrive_watch_default = '#!/usr/bin/env bash\nset -euo pipefail\n\n# obsidian-gdrive-watch \u2014 Unified adaptive two-way sync daemon for Obsidian.\n#   - Local -> Drive: instant filesystem watcher (inotifywait on Linux, fswatch on macOS)\n#   - Drive -> Local: adaptive polling based on Obsidian & AC power state\n# Compatible with Linux (Omarchy/Arch/Ubuntu/Fedora) and macOS (bash 3.2+).\n\nCONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"\n\nVAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"\nFILTER_FILE="${HOME}/.config/obsidian-gdrive-sync/filter.txt"\nDEBOUNCE_SECONDS=3\nMAX_DEBOUNCE_SECONDS=15\nPOLL_AC_OBSIDIAN=10\nPOLL_BAT_OBSIDIAN=20\nPOLL_BACKGROUND=60\n\nif [[ -f "${CONFIG_FILE}" ]]; then\n    # shellcheck disable=SC1090\n    source "${CONFIG_FILE}"\nfi\n\nVAULT_ROOT="${OBSIDIAN_SYNC_VAULT:-${VAULT_ROOT}}"\nFILTER_FILE="${OBSIDIAN_SYNC_FILTER:-${FILTER_FILE}}"\nSYNC_SCRIPT="${OBSIDIAN_SYNC_SCRIPT:-${HOME}/.local/bin/obsidian-gdrive-sync}"\nDEBOUNCE_SECONDS="${OBSIDIAN_SYNC_DEBOUNCE:-${DEBOUNCE_SECONDS}}"\nMAX_DEBOUNCE_SECONDS="${OBSIDIAN_SYNC_MAX_DEBOUNCE:-${MAX_DEBOUNCE_SECONDS}}"\nPOLL_AC_OBSIDIAN="${OBSIDIAN_SYNC_POLL_AC_OBSIDIAN:-${POLL_AC_OBSIDIAN}}"\nPOLL_BAT_OBSIDIAN="${OBSIDIAN_SYNC_POLL_BAT_OBSIDIAN:-${POLL_BAT_OBSIDIAN}}"\nPOLL_BACKGROUND="${OBSIDIAN_SYNC_POLL_BACKGROUND:-${POLL_BACKGROUND}}"\nOS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"\n\nEXCLUDE_REGEX=\'(/\\.obsidian(/|$)|/\\.git(/|$)|/recordings(/|$)|/_TO_TRASH(/|$)|\\.partial$|\\.tmp$|~$)\'\n\n# Load allowed extensions dynamically from filter.txt ("+ *.ext") so custom user rules\n# (e.g. + *.canvas or + *.txt) also get instant local->Drive push.\nload_tracked_extensions() {\n    local exts=""\n    if [[ -f "${FILTER_FILE}" ]]; then\n        local line ext\n        while IFS= read -r line; do\n            case "${line}" in\n                "+ *."*)\n                    ext="$(printf \'%s\' "${line#+ *.}" | tr -d \' \\r\\t\' | tr \'[:upper:]\' \'[:lower:]\')"\n                    if [[ -n "${ext}" ]]; then\n                        exts="${exts}|.${ext}"\n                    fi\n                    ;;\n            esac\n        done < "${FILTER_FILE}"\n    fi\n    if [[ -z "${exts}" ]]; then\n        exts="|.md|.pdf|.jsonl|.yaml|.yml|.json"\n    fi\n    printf \'%s|\\n\' "${exts}"\n}\n\nTRACKED_EXTS="$(load_tracked_extensions)"\n\nis_tracked_file() {\n    local path="$1"\n    local lower ext\n    case "${path}" in\n        */.obsidian/*|*/.git/*|*/recordings/*|*/_TO_TRASH/*) return 1 ;;\n    esac\n    lower="$(printf \'%s\' "${path}" | tr \'[:upper:]\' \'[:lower:]\')"\n    case "${lower}" in\n        *.*)\n            ext=".${lower##*.}"\n            case "${TRACKED_EXTS}" in\n                *"|${ext}|"*) return 0 ;;\n            esac\n            ;;\n    esac\n    return 1\n}\n\nis_obsidian_running() {\n    if [[ -n "${OBSIDIAN_SYNC_FORCE_OBSIDIAN:-}" ]]; then\n        [[ "${OBSIDIAN_SYNC_FORCE_OBSIDIAN}" == "1" ]]\n        return $?\n    fi\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        pgrep -x Obsidian >/dev/null 2>&1 || pgrep -f \'Obsidian\\.app\' >/dev/null 2>&1\n        return $?\n    fi\n    pgrep -f \'/obsidian/app\\.asar|/obsidian\\.asar|/bin/obsidian|Obsidian\\.AppImage|md\\.obsidian\\.Obsidian\' >/dev/null 2>&1\n}\n\nis_on_ac_power() {\n    if [[ -n "${OBSIDIAN_SYNC_FORCE_AC:-}" ]]; then\n        [[ "${OBSIDIAN_SYNC_FORCE_AC}" == "1" ]]\n        return $?\n    fi\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v pmset >/dev/null 2>&1; then\n            local batt\n            batt="$(pmset -g batt 2>/dev/null || true)"\n            if printf \'%s\\n\' "${batt}" | grep -q \'Battery Power\'; then\n                return 1\n            fi\n        fi\n        # Desktop Macs (e.g. Mac mini) and AC-connected MacBooks report AC\n        return 0\n    fi\n    local ps found_mains=0\n    for ps in /sys/class/power_supply/*; do\n        [[ -f "${ps}/type" && -f "${ps}/online" ]] || continue\n        if [[ "$(cat "${ps}/type" 2>/dev/null || true)" == "Mains" ]]; then\n            found_mains=1\n            if [[ "$(cat "${ps}/online" 2>/dev/null || true)" == "1" ]]; then\n                return 0\n            fi\n        fi\n    done\n    if (( found_mains == 0 )); then\n        return 0\n    fi\n    return 1\n}\n\ncompute_poll_interval() {\n    if is_obsidian_running; then\n        if is_on_ac_power; then\n            echo "${POLL_AC_OBSIDIAN}"\n        else\n            echo "${POLL_BAT_OBSIDIAN}"\n        fi\n    else\n        echo "${POLL_BACKGROUND}"\n    fi\n}\n\nif [[ "${1:-}" == "--print-interval" ]]; then\n    compute_poll_interval\n    exit 0\nfi\n\nif [[ -n "${OBSIDIAN_SYNC_STATE_DIR:-}" ]]; then\n    STATE_DIR="${OBSIDIAN_SYNC_STATE_DIR}"\nelif [[ "${OS_NAME}" == "Darwin" ]]; then\n    STATE_DIR="${HOME}/Library/Caches/obsidian-gdrive-sync"\nelse\n    RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp}"\n    RUNTIME_BASE="${RUNTIME_BASE%/}"\n    STATE_DIR="${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}"\nfi\nmkdir -p "${STATE_DIR}"\nFIFO_PATH="${STATE_DIR}/watch.$$.fifo"\n\nWATCHER_PID=""\nSTOPPING=0\n\ncleanup() {\n    if [[ -n "${WATCHER_PID}" ]]; then\n        kill "${WATCHER_PID}" 2>/dev/null || true\n        wait "${WATCHER_PID}" 2>/dev/null || true\n    fi\n    rm -f "${FIFO_PATH}" 2>/dev/null || true\n}\n\non_signal() {\n    STOPPING=1\n    cleanup\n    exit 0\n}\n\ntrap cleanup EXIT\ntrap on_signal INT TERM\n\nstart_watcher() {\n    rm -f "${FIFO_PATH}"\n    mkfifo "${FIFO_PATH}"\n\n    if [[ "${OS_NAME}" == "Darwin" ]]; then\n        if command -v fswatch >/dev/null 2>&1; then\n            fswatch -r \\\n                --exclude \'/\\.obsidian(/|$)\' \\\n                --exclude \'/\\.git(/|$)\' \\\n                --exclude \'/recordings(/|$)\' \\\n                --exclude \'/_TO_TRASH(/|$)\' \\\n                --exclude \'\\.partial$\' \\\n                --exclude \'\\.tmp$\' \\\n                --exclude \'~$\' \\\n                --event Created --event Updated --event Removed --event Renamed \\\n                "${VAULT_ROOT}" > "${FIFO_PATH}" &\n            WATCHER_PID=$!\n            return 0\n        fi\n    else\n        if command -v inotifywait >/dev/null 2>&1; then\n            inotifywait -m -r -q \\\n                --exclude "${EXCLUDE_REGEX}" \\\n                -e close_write,moved_to,moved_from,delete \\\n                --format \'%w%f\' \\\n                "${VAULT_ROOT}" > "${FIFO_PATH}" &\n            WATCHER_PID=$!\n            return 0\n        fi\n    fi\n\n    echo "obsidian-gdrive-watch: no native file watcher found (install inotify-tools on Linux or fswatch on macOS); falling back to polling only." >&2\n    return 1\n}\n\necho "obsidian-gdrive-watch: starting adaptive daemon on ${VAULT_ROOT} (AC+Obsidian=${POLL_AC_OBSIDIAN}s, Bat+Obsidian=${POLL_BAT_OBSIDIAN}s, Bg=${POLL_BACKGROUND}s, debounce=${DEBOUNCE_SECONDS}s)"\n\nHAS_WATCHER=0\nif start_watcher; then\n    HAS_WATCHER=1\n    exec 3< "${FIFO_PATH}"\nfi\n\n# Initial sync on daemon startup\nOBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\nLAST_SYNC_END_EPOCH="$(date +%s)"\n\n# Polling-only fallback loop if neither inotifywait nor fswatch is installed\nif (( HAS_WATCHER == 0 )); then\n    while true; do\n        poll_sec="$(compute_poll_interval)"\n        sleep "${poll_sec}" &\n        wait $! || true\n        if (( STOPPING == 1 )); then exit 0; fi\n        OBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\n    done\nfi\n\nnext_poll_epoch=$(( $(date +%s) + $(compute_poll_interval) ))\n\nwhile true; do\n    now="$(date +%s)"\n    poll_sec="$(compute_poll_interval)"\n    if (( next_poll_epoch > now + poll_sec )); then\n        next_poll_epoch=$(( now + poll_sec ))\n    fi\n\n    remaining=$(( next_poll_epoch - now ))\n    if (( remaining < 1 )); then\n        remaining=1\n    fi\n\n    changed_path=""\n    read_rc=0\n    IFS= read -r -t "${remaining}" changed_path <&3 || read_rc=$?\n\n    if (( read_rc == 0 )); then\n        # Ignore buffered events flushed in the same instant our own sync finished\n        now_ev="$(date +%s)"\n        if (( now_ev <= LAST_SYNC_END_EPOCH )); then\n            continue\n        fi\n        if ! is_tracked_file "${changed_path}"; then\n            continue\n        fi\n\n        # Debounce rapid saves (bounded by MAX_DEBOUNCE_SECONDS, integer timeouts for bash 3.2)\n        debounce_deadline=$(( $(date +%s) + MAX_DEBOUNCE_SECONDS ))\n        while true; do\n            now_d="$(date +%s)"\n            left_d=$(( debounce_deadline - now_d ))\n            if (( left_d <= 0 )); then\n                break\n            fi\n            wait_d="${DEBOUNCE_SECONDS}"\n            if (( left_d < wait_d )); then\n                wait_d="${left_d}"\n            fi\n            if ! IFS= read -r -t "${wait_d}" _ <&3; then\n                break\n            fi\n        done\n\n        echo "obsidian-gdrive-watch: local change (${changed_path#"${VAULT_ROOT}/"}), syncing..."\n        OBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\n        LAST_SYNC_END_EPOCH="$(date +%s)"\n        next_poll_epoch=$(( LAST_SYNC_END_EPOCH + $(compute_poll_interval) ))\n    elif (( read_rc > 128 )); then\n        OBSIDIAN_SYNC_QUIET_OK=1 "${SYNC_SCRIPT}" || true\n        LAST_SYNC_END_EPOCH="$(date +%s)"\n        next_poll_epoch=$(( LAST_SYNC_END_EPOCH + $(compute_poll_interval) ))\n    else\n        if (( STOPPING == 1 )); then\n            exit 0\n        fi\n        echo "obsidian-gdrive-watch: watcher stream ended unexpectedly (rc=${read_rc}); exiting for restart." >&2\n        exit 1\n    fi\ndone\n';
   }
 });
 
@@ -103,6 +103,7 @@ var init_assets = __esm({
 // src/backend.ts
 var backend_exports = {};
 __export(backend_exports, {
+  canonicalBisyncSlug: () => canonicalBisyncSlug,
   checkOnlineNow: () => checkOnlineNow,
   checkPrerequisites: () => checkPrerequisites,
   configExists: () => configExists,
@@ -155,9 +156,9 @@ function isMacOS() {
 function getPaths() {
   const home = os.homedir();
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const runtimeBase = (process.env.XDG_RUNTIME_DIR || os.tmpdir()).replace(/\/+$/, "");
+  const runtimeBase = (process.env.XDG_RUNTIME_DIR || "/tmp").replace(/\/+$/, "");
   const configDir = path.join(home, ".config", "obsidian-gdrive-sync");
-  const stateDir = path.join(runtimeBase, `obsidian-gdrive-sync-${uid}`);
+  const stateDir = isMacOS() ? path.join(home, "Library", "Caches", "obsidian-gdrive-sync") : path.join(runtimeBase, `obsidian-gdrive-sync-${uid}`);
   const binDir = path.join(home, ".local", "bin");
   const systemdDir = path.join(home, ".config", "systemd", "user");
   const bisyncCacheDir = isMacOS() ? path.join(home, "Library", "Caches", "rclone", "bisync") : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "rclone", "bisync");
@@ -389,12 +390,15 @@ function writeFilter(content, cfg) {
   atomicWrite(filterPath, `${trimmed}
 `, 420);
 }
+function canonicalBisyncSlug(p) {
+  return p.trim().replace(/^\/+|\/+$/g, "").replace(/[^A-Za-z0-9._-]/g, "_");
+}
 function hasBisyncListingForPair(cfg) {
   const { bisyncCacheDir } = getPaths();
   if (!fs.existsSync(bisyncCacheDir)) return false;
   const active = cfg || readConfig();
-  const remoteSlug = active.REMOTE_ROOT.trim().replace(/[:/\\]+/g, "_").replace(/^_+|_+$/g, "");
-  const vaultSlug = active.VAULT_ROOT.trim().replace(/^\/+|\/+$/g, "").replace(/[:/\\]+/g, "_");
+  const remoteSlug = canonicalBisyncSlug(active.REMOTE_ROOT);
+  const vaultSlug = canonicalBisyncSlug(expandHome(active.VAULT_ROOT));
   const expectedPrefix = `${remoteSlug}..${vaultSlug}.`;
   try {
     return fs.readdirSync(bisyncCacheDir).some((f) => f.startsWith(expectedPrefix) && f.endsWith(".lst"));
@@ -488,32 +492,55 @@ async function checkPrerequisites() {
     installHint
   };
 }
-async function inspectRemoteFolder(cfg) {
-  const res = await runFile(
-    "rclone",
-    [
-      "lsf",
-      "-R",
-      "--files-only",
-      "--fast-list",
-      "--max-size",
-      cfg.MAX_SIZE.trim(),
-      cfg.REMOTE_ROOT.trim()
-    ],
-    2e4
-  );
-  if (!res.ok) {
-    const errLower = (res.stderr || "").toLowerCase();
-    if (errLower.includes("directory not found") || errLower.includes("object not found")) {
-      return { state: "empty_or_missing", fileCount: 0 };
-    }
-    return { state: "auth_error", fileCount: 0, error: (res.stderr || res.stdout).trim() };
+async function inspectRemoteFolder(cfg, filterContent) {
+  let filterPath = cfg.FILTER_FILE.trim();
+  let tmpFilter = null;
+  if (filterContent && filterContent.trim()) {
+    tmpFilter = path.join(os.tmpdir(), `ogds-inspect-filter-${process.pid}-${Date.now()}.txt`);
+    fs.writeFileSync(tmpFilter, `${filterContent.trim()}
+`, "utf8");
+    filterPath = tmpFilter;
+  } else if (!fs.existsSync(filterPath)) {
+    tmpFilter = path.join(os.tmpdir(), `ogds-inspect-filter-${process.pid}-${Date.now()}.txt`);
+    fs.writeFileSync(tmpFilter, EMBEDDED_ASSETS.filterExample, "utf8");
+    filterPath = tmpFilter;
   }
-  const files = res.stdout.split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith(".obsidian/") && !s.startsWith(".git/"));
-  return {
-    state: files.length > 0 ? "has_files" : "empty_or_missing",
-    fileCount: files.length
-  };
+  try {
+    const res = await runFile(
+      "rclone",
+      [
+        "lsf",
+        "-R",
+        "--files-only",
+        "--fast-list",
+        "--filter-from",
+        filterPath,
+        "--max-size",
+        cfg.MAX_SIZE.trim(),
+        cfg.REMOTE_ROOT.trim()
+      ],
+      2e4
+    );
+    if (!res.ok) {
+      const errLower = (res.stderr || "").toLowerCase();
+      if (errLower.includes("directory not found") || errLower.includes("object not found")) {
+        return { state: "empty_or_missing", fileCount: 0 };
+      }
+      return { state: "auth_error", fileCount: 0, error: (res.stderr || res.stdout).trim() };
+    }
+    const files = res.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    return {
+      state: files.length > 0 ? "has_files" : "empty_or_missing",
+      fileCount: files.length
+    };
+  } finally {
+    if (tmpFilter) {
+      try {
+        fs.unlinkSync(tmpFilter);
+      } catch {
+      }
+    }
+  }
 }
 async function installDaemon(cfg, filterContent, withResync, resyncMode = "newer") {
   const err = validateConfig(cfg);
@@ -543,7 +570,7 @@ async function installDaemon(cfg, filterContent, withResync, resyncMode = "newer
   if (withResync) {
     await stopDaemon();
     if (countVaultUserFiles(cfg.VAULT_ROOT) === 0) {
-      const remoteCheck = await inspectRemoteFolder(cfg);
+      const remoteCheck = await inspectRemoteFolder(cfg, filterContent);
       if (remoteCheck.state === "empty_or_missing" && remoteCheck.fileCount === 0) {
         const welcomePath = path.join(cfg.VAULT_ROOT, "Welcome.md");
         if (!fs.existsSync(welcomePath)) {
@@ -750,9 +777,6 @@ async function getDaemonState() {
   if (isMacOS()) {
     const { uid } = getPaths();
     const res2 = await runFile("launchctl", ["print", `gui/${uid}/com.obsidian-gdrive-sync.watch`], 5e3);
-    if (res2.ok && res2.stdout.includes("state = running")) {
-      return "running";
-    }
     return res2.ok ? "running" : "stopped";
   }
   const res = await runFile("systemctl", ["--user", "is-active", "obsidian-gdrive-sync-watch.service"], 5e3);
@@ -884,6 +908,7 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian3 = require("obsidian");
+var path4 = __toESM(require("path"));
 init_backend();
 
 // src/icons.ts
@@ -923,6 +948,7 @@ function createDriveIconEl(container, size = 15) {
 
 // src/modal.ts
 var import_obsidian = require("obsidian");
+var path2 = __toESM(require("path"));
 init_backend();
 var SyncControlModal = class extends import_obsidian.Modal {
   constructor(app, plugin) {
@@ -958,7 +984,36 @@ var SyncControlModal = class extends import_obsidian.Modal {
   async render() {
     const { contentEl } = this;
     contentEl.empty();
-    const cfg = readConfig();
+    const openVault = this.plugin.getCurrentVaultPath();
+    const cfg = readConfig(openVault);
+    const installStatus = getDaemonInstallStatus();
+    if (installStatus === "not_installed" || !configExists()) {
+      contentEl.createEl("h2", { text: "Google Drive Sync" });
+      contentEl.createEl("p", {
+        text: "Google Drive Sync is not set up on this computer yet. Open Settings to connect this vault in 3 quick steps."
+      });
+      const row = contentEl.createDiv({ cls: "ogds-actions" });
+      const setupBtn = row.createEl("button", { text: "Open Setup Wizard", cls: "mod-cta" });
+      setupBtn.addEventListener("click", () => {
+        this.close();
+        this.plugin.openSettingsTab();
+      });
+      return;
+    }
+    if (openVault && openVault.replace(/\/+$/, "") !== cfg.VAULT_ROOT.replace(/\/+$/, "")) {
+      const otherName = path2.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
+      contentEl.createEl("h2", { text: "Google Drive Sync" });
+      contentEl.createEl("p", {
+        text: `Sync is currently active for "${otherName}" (${cfg.REMOTE_ROOT}), not this vault.`
+      });
+      const row = contentEl.createDiv({ cls: "ogds-actions" });
+      const settingsBtn2 = row.createEl("button", { text: "Open Settings", cls: "mod-cta" });
+      settingsBtn2.addEventListener("click", () => {
+        this.close();
+        this.plugin.openSettingsTab();
+      });
+      return;
+    }
     const status = readSyncStatus(cfg.VAULT_ROOT);
     const [daemon, online, interval, logs] = await Promise.all([
       getDaemonState(),
@@ -1053,7 +1108,7 @@ var SyncControlModal = class extends import_obsidian.Modal {
 // src/settings.ts
 var import_obsidian2 = require("obsidian");
 var fs2 = __toESM(require("fs"));
-var path2 = __toESM(require("path"));
+var path3 = __toESM(require("path"));
 init_backend();
 var ConfirmModal = class extends import_obsidian2.Modal {
   constructor(app, titleText, bodyParagraphs, confirmLabel, dangerous, onConfirm) {
@@ -1139,7 +1194,20 @@ function splitRemoteRoot(remoteRoot) {
 var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
+    this.busy = false;
     this.plugin = plugin;
+  }
+  async runGuarded(fn) {
+    if (this.busy) {
+      new import_obsidian2.Notice("Another sync action is already running\u2026");
+      return;
+    }
+    this.busy = true;
+    try {
+      await fn();
+    } finally {
+      this.busy = false;
+    }
   }
   getCurrentVaultPath() {
     const adapter = this.app.vault.adapter;
@@ -1179,7 +1247,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
   }
   // --- View 1: Protective Lock when opened inside a different vault ---
   renderLockedOtherVault(containerEl, savedCfg) {
-    const otherName = path2.basename(savedCfg.VAULT_ROOT) || savedCfg.VAULT_ROOT;
+    const otherName = path3.basename(savedCfg.VAULT_ROOT) || savedCfg.VAULT_ROOT;
     const card = containerEl.createDiv({ cls: "ogds-setup-card" });
     card.createEl("h3", { text: `Already Syncing "${otherName}"`, cls: "ogds-setup-title" });
     card.createEl("p", {
@@ -1221,7 +1289,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
   // --- View 2: Guided 3-Step First-Time Setup Wizard ---
   renderSetupWizard(containerEl, prereqs, initialCfg, openVaultPath) {
     const vaultPath = openVaultPath || initialCfg.VAULT_ROOT;
-    const vaultName = path2.basename(vaultPath) || "Vault";
+    const vaultName = path3.basename(vaultPath) || "Vault";
     const parsed = splitRemoteRoot(initialCfg.REMOTE_ROOT);
     let selectedRemote = prereqs.remotes.includes(parsed.remote) ? parsed.remote : prereqs.remotes[0] || "gdrive:";
     let folderName = parsed.folder || vaultName;
@@ -1347,7 +1415,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       const checkNotice = new import_obsidian2.Notice("Checking local and Google Drive folders\u2026", 0);
       const localCount = countVaultUserFiles(cfg.VAULT_ROOT);
       const alreadyLinked = hasBisyncListingForPair(cfg);
-      const remoteInfo = await inspectRemoteFolder(cfg);
+      const remoteInfo = await inspectRemoteFolder(cfg, readFilter(cfg));
       checkNotice.hide();
       startBtn.disabled = false;
       if (remoteInfo.state === "auth_error") {
@@ -1407,7 +1475,7 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
   async renderConnectedDashboard(containerEl, prereqs, cfg) {
     const status = readSyncStatus(cfg.VAULT_ROOT);
     const parsed = splitRemoteRoot(cfg.REMOTE_ROOT);
-    const vaultName = path2.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
+    const vaultName = path3.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
     const card = containerEl.createDiv({ cls: "ogds-setup-card" });
     const header = card.createDiv({ cls: "ogds-modal-header" });
     const titleWrap = header.createDiv({ cls: "ogds-title-inline" });
@@ -1445,38 +1513,44 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
         text: "Update Background Helper",
         cls: "mod-cta"
       });
-      updateBtn.addEventListener("click", async () => {
-        const n = new import_obsidian2.Notice("Updating background helper\u2026", 0);
-        const res = await installDaemon(cfg, readFilter(cfg), false);
-        n.hide();
-        new import_obsidian2.Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5e3);
-        await this.plugin.refreshStatus(true);
-        this.display();
+      updateBtn.addEventListener("click", () => {
+        void this.runGuarded(async () => {
+          const n = new import_obsidian2.Notice("Updating background helper\u2026", 0);
+          const res = await installDaemon(cfg, readFilter(cfg), false);
+          n.hide();
+          new import_obsidian2.Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5e3);
+          await this.plugin.refreshStatus(true);
+          this.display();
+        });
       });
     }
     const syncBtn = actions.createEl("button", {
       text: "Sync Now",
       cls: prereqs.installStatus === "up_to_date" ? "mod-cta" : ""
     });
-    syncBtn.addEventListener("click", async () => {
-      const n = new import_obsidian2.Notice("Syncing with Google Drive\u2026", 0);
-      const res = await triggerManualSync();
-      n.hide();
-      new import_obsidian2.Notice(res.ok ? "All changes synced." : `Sync failed: ${res.stderr.slice(0, 160)}`, res.ok ? 3e3 : 8e3);
-      await this.plugin.refreshStatus(true);
-      this.display();
+    syncBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        const n = new import_obsidian2.Notice("Syncing with Google Drive\u2026", 0);
+        const res = await triggerManualSync();
+        n.hide();
+        new import_obsidian2.Notice(res.ok ? "All changes synced." : `Sync failed: ${res.stderr.slice(0, 160)}`, res.ok ? 3e3 : 8e3);
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
     });
     const pauseResumeBtn = actions.createEl("button", {
       text: prereqs.daemonState === "running" ? "Pause Sync" : "Resume Sync"
     });
-    pauseResumeBtn.addEventListener("click", async () => {
-      const state = await getDaemonState();
-      const res = state === "running" ? await stopDaemon() : await startDaemon();
-      new import_obsidian2.Notice(
-        res.ok ? state === "running" ? "Sync paused." : "Sync resumed." : `Failed: ${res.stderr.slice(0, 160)}`
-      );
-      await this.plugin.refreshStatus(true);
-      this.display();
+    pauseResumeBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        const state = await getDaemonState();
+        const res = state === "running" ? await stopDaemon() : await startDaemon();
+        new import_obsidian2.Notice(
+          res.ok ? state === "running" ? "Sync paused." : "Sync resumed." : `Failed: ${res.stderr.slice(0, 160)}`
+        );
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
     });
     const disconnectBtn = actions.createEl("button", {
       text: "Disconnect",
@@ -1549,33 +1623,37 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       text: "Save File Rules",
       cls: "mod-cta"
     });
-    saveFilterBtn.addEventListener("click", async () => {
-      try {
-        writeFilter(draftFilter, cfg);
-      } catch (e) {
-        new import_obsidian2.Notice(e.message, 6e3);
-        return;
-      }
-      const n = new import_obsidian2.Notice("Applying new file rules\u2026", 0);
-      const res = await runResync("newer");
-      n.hide();
-      new import_obsidian2.Notice(
-        res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
-        res.ok ? 4e3 : 8e3
-      );
-      await this.plugin.refreshStatus(true);
+    saveFilterBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        try {
+          writeFilter(draftFilter, cfg);
+        } catch (e) {
+          new import_obsidian2.Notice(e.message, 6e3);
+          return;
+        }
+        const n = new import_obsidian2.Notice("Applying new file rules\u2026", 0);
+        const res = await runResync("newer");
+        n.hide();
+        new import_obsidian2.Notice(
+          res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
+          res.ok ? 4e3 : 8e3
+        );
+        await this.plugin.refreshStatus(true);
+      });
     });
     const repairBtn = advActions.createEl("button", { text: "Repair Connection" });
-    repairBtn.addEventListener("click", async () => {
-      const n = new import_obsidian2.Notice("Repairing sync baseline\u2026", 0);
-      const res = await installDaemon(cfg, draftFilter, true, "newer");
-      n.hide();
-      new import_obsidian2.Notice(
-        res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
-        res.ok ? 4e3 : 8e3
-      );
-      await this.plugin.refreshStatus(true);
-      this.display();
+    repairBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        const n = new import_obsidian2.Notice("Repairing sync baseline\u2026", 0);
+        const res = await installDaemon(cfg, draftFilter, true, "newer");
+        n.hide();
+        new import_obsidian2.Notice(
+          res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
+          res.ok ? 4e3 : 8e3
+        );
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
     });
     const logsBtn = advActions.createEl("button", { text: "View Recent Logs" });
     logsBtn.addEventListener("click", async () => {
@@ -1606,6 +1684,16 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
     this.lastDaemonCheckMs = 0;
     this.lastOnlineCheckMs = 0;
     this.isManualSyncing = false;
+    this.refreshing = false;
+  }
+  getCurrentVaultPath() {
+    const adapter = this.app.vault.adapter;
+    return adapter instanceof import_obsidian3.FileSystemAdapter ? adapter.getBasePath() : "";
+  }
+  openSettingsTab() {
+    const settingManager = this.app.setting;
+    settingManager?.open();
+    settingManager?.openTabById(this.manifest.id);
   }
   async onload() {
     (0, import_obsidian3.addIcon)(RIBBON_ICON_ID, GDRIVE_ICON_INNER_SVG);
@@ -1712,61 +1800,88 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
   }
   async refreshStatus(forceCheck) {
     if (!this.statusIconEl || !this.textEl || !this.statusBarEl) return;
-    const nowMs = Date.now();
-    if (forceCheck || nowMs - this.lastOnlineCheckMs >= 3e3) {
-      this.lastOnlineCheckMs = nowMs;
-      this.cachedOnline = await checkOnlineNow();
-    }
-    if (forceCheck || nowMs - this.lastDaemonCheckMs >= 1e4) {
-      this.lastDaemonCheckMs = nowMs;
-      this.cachedDaemonState = await getDaemonState();
-    }
-    const cfg = readConfig();
-    const status = readSyncStatus(cfg.VAULT_ROOT);
-    const age = formatRelativeAge(status.lastOkEpoch);
-    let visualState = "ok";
-    let label = "";
-    let tooltip = `Google Drive Sync \u2014 Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
-    if (this.isManualSyncing) {
-      visualState = "syncing";
-      tooltip = `Google Drive Sync \u2014 Syncing ${cfg.REMOTE_ROOT}\u2026`;
-    } else if (!this.cachedOnline || status.lastStatus === "offline") {
-      visualState = "warn";
-      tooltip = `Google Drive Sync \u2014 Offline (last synced ${age})`;
-    } else if (status.lastStatus === "error:oauth") {
-      visualState = "error";
-      label = "OAuth";
-      tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 OAuth token expired (click for details)";
-    } else if (status.lastStatus === "error:resync") {
-      visualState = "error";
-      label = "Resync";
-      tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 Needs --resync (click for details)";
-    } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
-      visualState = "error";
-      label = "Error";
-      tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 Error (click for details)";
-    } else if (this.cachedDaemonState === "stopped") {
-      visualState = "stopped";
-      tooltip = `Google Drive Sync \u2014 Paused (last synced ${age}; click to resume)`;
-    } else if (status.conflicts.length > 0) {
-      visualState = "warn";
-      label = `${status.conflicts.length}`;
-      tooltip = `Google Drive Sync \u2014 ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
-    } else if (!status.stateFileExists) {
-      visualState = "warn";
-      tooltip = "Google Drive Sync \u2014 Waiting for first sync status from daemon";
-    }
-    this.applyVisualState(visualState);
-    if (label) {
-      this.textEl.setText(label);
-      this.textEl.style.display = "";
-    } else {
-      this.textEl.setText("");
-      this.textEl.style.display = "none";
-    }
-    this.statusBarEl.setAttr("aria-label", tooltip);
-    if (this.ribbonIconEl) {
-      this.ribbonIconEl.setAttr("aria-label", tooltip);
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      const openVault = this.getCurrentVaultPath();
+      const cfg = readConfig(openVault);
+      const installStatus = getDaemonInstallStatus();
+      if (installStatus === "not_installed" || !configExists()) {
+        this.applyVisualState("stopped");
+        this.textEl.setText("");
+        this.textEl.style.display = "none";
+        const tip = "Google Drive Sync \u2014 Not set up yet (click to configure)";
+        this.statusBarEl.setAttr("aria-label", tip);
+        this.ribbonIconEl?.setAttr("aria-label", tip);
+        return;
+      }
+      if (openVault && openVault.replace(/\/+$/, "") !== cfg.VAULT_ROOT.replace(/\/+$/, "")) {
+        const otherName = path4.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
+        this.applyVisualState("stopped");
+        this.textEl.setText("");
+        this.textEl.style.display = "none";
+        const tip = `Google Drive Sync is active for another vault ("${otherName}")`;
+        this.statusBarEl.setAttr("aria-label", tip);
+        this.ribbonIconEl?.setAttr("aria-label", tip);
+        return;
+      }
+      const nowMs = Date.now();
+      if (forceCheck || nowMs - this.lastOnlineCheckMs >= 3e3) {
+        this.lastOnlineCheckMs = nowMs;
+        this.cachedOnline = await checkOnlineNow();
+      }
+      if (forceCheck || nowMs - this.lastDaemonCheckMs >= 1e4) {
+        this.lastDaemonCheckMs = nowMs;
+        this.cachedDaemonState = await getDaemonState();
+      }
+      const status = readSyncStatus(cfg.VAULT_ROOT);
+      const age = formatRelativeAge(status.lastOkEpoch);
+      let visualState = "ok";
+      let label = "";
+      let tooltip = `Google Drive Sync \u2014 Connected (${cfg.REMOTE_ROOT}, last synced ${age})`;
+      if (this.isManualSyncing) {
+        visualState = "syncing";
+        tooltip = `Google Drive Sync \u2014 Syncing ${cfg.REMOTE_ROOT}\u2026`;
+      } else if (!this.cachedOnline || status.lastStatus === "offline") {
+        visualState = "warn";
+        tooltip = `Google Drive Sync \u2014 Offline (last synced ${age})`;
+      } else if (status.lastStatus === "error:oauth") {
+        visualState = "error";
+        label = "OAuth";
+        tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 OAuth token expired (click for details)";
+      } else if (status.lastStatus === "error:resync") {
+        visualState = "error";
+        label = "Resync";
+        tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 Needs --resync (click for details)";
+      } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
+        visualState = "error";
+        label = "Error";
+        tooltip = status.lastErrorSummary || "Google Drive Sync \u2014 Error (click for details)";
+      } else if (this.cachedDaemonState === "stopped") {
+        visualState = "stopped";
+        tooltip = `Google Drive Sync \u2014 Paused (last synced ${age}; click to resume)`;
+      } else if (status.conflicts.length > 0) {
+        visualState = "warn";
+        label = `${status.conflicts.length}`;
+        tooltip = `Google Drive Sync \u2014 ${status.conflicts.length} conflict(s): ${status.conflicts.join(", ")}`;
+      } else if (!status.stateFileExists) {
+        visualState = "warn";
+        tooltip = "Google Drive Sync \u2014 Waiting for first sync status from daemon";
+      }
+      this.applyVisualState(visualState);
+      if (label) {
+        this.textEl.setText(label);
+        this.textEl.style.display = "";
+      } else {
+        this.textEl.setText("");
+        this.textEl.style.display = "none";
+      }
+      this.statusBarEl.setAttr("aria-label", tooltip);
+      if (this.ribbonIconEl) {
+        this.ribbonIconEl.setAttr("aria-label", tooltip);
+      }
+    } finally {
+      this.refreshing = false;
     }
   }
 };

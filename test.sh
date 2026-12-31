@@ -594,6 +594,96 @@ else
     fail "Subsequent normal sync after both-empty setup failed to sync Note1.md"
 fi
 
+# --- Test 19: Vault/remote names with spaces match rclone bisync listing slug ---
+SPACE_HOME="${TMP_ROOT}/space_home"
+SPACE_CACHE="${TMP_ROOT}/space_cache"
+SPACE_REMOTE="${TMP_ROOT}/space_remote/My Drive Vault"
+SPACE_LOCAL="${SPACE_HOME}/My Local Vault"
+mkdir -p "${SPACE_REMOTE}" "${SPACE_LOCAL}" "${SPACE_CACHE}"
+echo "# spaced" > "${SPACE_LOCAL}/hello.md"
+
+HOME="${SPACE_HOME}" XDG_CACHE_HOME="${SPACE_CACHE}" PATH="${EMPTY_MOCK}:${PATH}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote ":local:${SPACE_REMOTE}" --vault "${SPACE_LOCAL}" --resync --yes >/dev/null 2>&1
+
+if command -v node >/dev/null 2>&1 && [[ -f "${TMP_ROOT}/backend.cjs" ]]; then
+    HOME="${SPACE_HOME}" XDG_CACHE_HOME="${SPACE_CACHE}" node - "${TMP_ROOT}/backend.cjs" ":local:${SPACE_REMOTE}" "${SPACE_LOCAL}" <<'NODE'
+const assert = require("assert");
+const backend = require(process.argv[2]);
+const cfg = backend.readConfig();
+cfg.REMOTE_ROOT = process.argv[3];
+cfg.VAULT_ROOT = process.argv[4];
+assert.strictEqual(backend.hasBisyncListingForPair(cfg), true, "hasBisyncListingForPair failed on spaced paths");
+NODE
+    pass "hasBisyncListingForPair matches rclone cache slug for vault/remote names with spaces"
+fi
+
+# --- Test 20: inspectRemoteFolder respects filter.txt (ignores .png-only remote folder) ---
+if command -v node >/dev/null 2>&1 && [[ -f "${TMP_ROOT}/backend.cjs" ]]; then
+    PNG_REMOTE="${TMP_ROOT}/png_only_remote"
+    mkdir -p "${PNG_REMOTE}"
+    echo "fake png" > "${PNG_REMOTE}/photo.png"
+    node - "${TMP_ROOT}/backend.cjs" ":local:${PNG_REMOTE}" "${SCRIPT_DIR}/filter.txt.example" <<'NODE'
+const assert = require("assert");
+const fs = require("fs");
+const backend = require(process.argv[2]);
+(async () => {
+  const cfg = backend.readConfig();
+  cfg.REMOTE_ROOT = process.argv[3];
+  const filter = fs.readFileSync(process.argv[4], "utf8");
+  const info = await backend.inspectRemoteFolder(cfg, filter);
+  assert.strictEqual(info.state, "empty_or_missing", "Expected empty_or_missing for .png-only remote");
+  assert.strictEqual(info.fileCount, 0);
+})().catch((e) => { console.error(e); process.exit(1); });
+NODE
+    pass "inspectRemoteFolder respects filter.txt (ignores non-matching files like .png)"
+fi
+
+# --- Test 21: Watcher dynamically tracks custom extensions added to filter.txt (+ *.canvas) ---
+CANVAS_FILTER="${TMP_ROOT}/canvas-filter.txt"
+printf '+ *.md\n+ *.canvas\n- *\n' > "${CANVAS_FILTER}"
+CANVAS_CALLS="${TMP_ROOT}/canvas.calls"
+: > "${CANVAS_CALLS}"
+cat > "${MOCK_BIN}/mock-canvas-sync" <<EOF
+#!/usr/bin/env bash
+date +%s >> "${CANVAS_CALLS}"
+EOF
+chmod +x "${MOCK_BIN}/mock-canvas-sync"
+
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_FILTER="${CANVAS_FILTER}" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_SCRIPT="${MOCK_BIN}/mock-canvas-sync" \
+OBSIDIAN_SYNC_DEBOUNCE=1 \
+OBSIDIAN_SYNC_POLL_AC_OBSIDIAN=30 \
+OBSIDIAN_SYNC_FORCE_OBSIDIAN=1 \
+OBSIDIAN_SYNC_FORCE_AC=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-watch" >/dev/null 2>&1 &
+cpid=$!
+sleep 1.5
+echo '{"nodes":[]}' > "${VAULT}/notes/board.canvas"
+sleep 2.0
+kill -TERM "${cpid}" 2>/dev/null || true
+wait "${cpid}" 2>/dev/null || true
+assert_eq "2" "$(wc -l < "${CANVAS_CALLS}")" "Watcher dynamically picks up custom '+ *.canvas' from filter.txt"
+
+# --- Test 22: doctor.sh safely parses malicious/quoted status.env without shell execution ---
+SAFE_STATE="${TMP_ROOT}/safe_state"
+PWN_MARKER="${TMP_ROOT}/should_not_exist"
+mkdir -p "${SAFE_STATE}"
+cat > "${SAFE_STATE}/status.env" <<EOF
+LAST_STATUS=error:oauth
+LAST_OK_EPOCH=1700000000
+FAIL_COUNT=1
+LAST_ERROR_SUMMARY=CRITICAL: "invalid_grant" \$(touch ${PWN_MARKER})
+EOF
+OBSIDIAN_SYNC_STATE_DIR="${SAFE_STATE}" OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+    "${SCRIPT_DIR}/doctor.sh" >/dev/null 2>&1 || true
+if [[ ! -e "${PWN_MARKER}" ]]; then
+    pass "doctor.sh safely parses status.env without shell command execution"
+else
+    fail "doctor.sh executed shell payload inside status.env!"
+fi
+
 echo "---"
 echo "Test summary: ${PASS} passed, ${FAIL} failed."
 (( FAIL == 0 ))

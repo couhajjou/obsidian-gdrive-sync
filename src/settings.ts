@@ -138,10 +138,24 @@ function splitRemoteRoot(remoteRoot: string): { remote: string; folder: string }
 
 export class SyncSettingTab extends PluginSettingTab {
   private plugin: ObsidianGDriveSyncPlugin;
+  private busy = false;
 
   constructor(app: App, plugin: ObsidianGDriveSyncPlugin) {
     super(app, plugin);
     this.plugin = plugin;
+  }
+
+  private async runGuarded(fn: () => Promise<void>): Promise<void> {
+    if (this.busy) {
+      new Notice("Another sync action is already running…");
+      return;
+    }
+    this.busy = true;
+    try {
+      await fn();
+    } finally {
+      this.busy = false;
+    }
   }
 
   private getCurrentVaultPath(): string {
@@ -415,7 +429,7 @@ export class SyncSettingTab extends PluginSettingTab {
       const checkNotice = new Notice("Checking local and Google Drive folders…", 0);
       const localCount = countVaultUserFiles(cfg.VAULT_ROOT);
       const alreadyLinked = hasBisyncListingForPair(cfg);
-      const remoteInfo = await inspectRemoteFolder(cfg);
+      const remoteInfo = await inspectRemoteFolder(cfg, readFilter(cfg));
       checkNotice.hide();
       startBtn.disabled = false;
 
@@ -539,13 +553,15 @@ export class SyncSettingTab extends PluginSettingTab {
         text: "Update Background Helper",
         cls: "mod-cta",
       });
-      updateBtn.addEventListener("click", async () => {
-        const n = new Notice("Updating background helper…", 0);
-        const res = await installDaemon(cfg, readFilter(cfg), false);
-        n.hide();
-        new Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5000);
-        await this.plugin.refreshStatus(true);
-        this.display();
+      updateBtn.addEventListener("click", () => {
+        void this.runGuarded(async () => {
+          const n = new Notice("Updating background helper…", 0);
+          const res = await installDaemon(cfg, readFilter(cfg), false);
+          n.hide();
+          new Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5000);
+          await this.plugin.refreshStatus(true);
+          this.display();
+        });
       });
     }
 
@@ -553,30 +569,34 @@ export class SyncSettingTab extends PluginSettingTab {
       text: "Sync Now",
       cls: prereqs.installStatus === "up_to_date" ? "mod-cta" : "",
     });
-    syncBtn.addEventListener("click", async () => {
-      const n = new Notice("Syncing with Google Drive…", 0);
-      const res = await triggerManualSync();
-      n.hide();
-      new Notice(res.ok ? "All changes synced." : `Sync failed: ${res.stderr.slice(0, 160)}`, res.ok ? 3000 : 8000);
-      await this.plugin.refreshStatus(true);
-      this.display();
+    syncBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        const n = new Notice("Syncing with Google Drive…", 0);
+        const res = await triggerManualSync();
+        n.hide();
+        new Notice(res.ok ? "All changes synced." : `Sync failed: ${res.stderr.slice(0, 160)}`, res.ok ? 3000 : 8000);
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
     });
 
     const pauseResumeBtn = actions.createEl("button", {
       text: prereqs.daemonState === "running" ? "Pause Sync" : "Resume Sync",
     });
-    pauseResumeBtn.addEventListener("click", async () => {
-      const state = await getDaemonState();
-      const res = state === "running" ? await stopDaemon() : await startDaemon();
-      new Notice(
-        res.ok
-          ? state === "running"
-            ? "Sync paused."
-            : "Sync resumed."
-          : `Failed: ${res.stderr.slice(0, 160)}`
-      );
-      await this.plugin.refreshStatus(true);
-      this.display();
+    pauseResumeBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        const state = await getDaemonState();
+        const res = state === "running" ? await stopDaemon() : await startDaemon();
+        new Notice(
+          res.ok
+            ? state === "running"
+              ? "Sync paused."
+              : "Sync resumed."
+            : `Failed: ${res.stderr.slice(0, 160)}`
+        );
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
     });
 
     const disconnectBtn = actions.createEl("button", {
@@ -668,34 +688,38 @@ export class SyncSettingTab extends PluginSettingTab {
       text: "Save File Rules",
       cls: "mod-cta",
     });
-    saveFilterBtn.addEventListener("click", async () => {
-      try {
-        writeFilter(draftFilter, cfg);
-      } catch (e) {
-        new Notice((e as Error).message, 6000);
-        return;
-      }
-      const n = new Notice("Applying new file rules…", 0);
-      const res = await runResync("newer");
-      n.hide();
-      new Notice(
-        res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
-        res.ok ? 4000 : 8000
-      );
-      await this.plugin.refreshStatus(true);
+    saveFilterBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        try {
+          writeFilter(draftFilter, cfg);
+        } catch (e) {
+          new Notice((e as Error).message, 6000);
+          return;
+        }
+        const n = new Notice("Applying new file rules…", 0);
+        const res = await runResync("newer");
+        n.hide();
+        new Notice(
+          res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
+          res.ok ? 4000 : 8000
+        );
+        await this.plugin.refreshStatus(true);
+      });
     });
 
     const repairBtn = advActions.createEl("button", { text: "Repair Connection" });
-    repairBtn.addEventListener("click", async () => {
-      const n = new Notice("Repairing sync baseline…", 0);
-      const res = await installDaemon(cfg, draftFilter, true, "newer");
-      n.hide();
-      new Notice(
-        res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
-        res.ok ? 4000 : 8000
-      );
-      await this.plugin.refreshStatus(true);
-      this.display();
+    repairBtn.addEventListener("click", () => {
+      void this.runGuarded(async () => {
+        const n = new Notice("Repairing sync baseline…", 0);
+        const res = await installDaemon(cfg, draftFilter, true, "newer");
+        n.hide();
+        new Notice(
+          res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
+          res.ok ? 4000 : 8000
+        );
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
     });
 
     const logsBtn = advActions.createEl("button", { text: "View Recent Logs" });

@@ -8,9 +8,15 @@ OS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"
 CONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"
 BIN_DIR="${HOME}/.local/bin"
 
-RUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-RUNTIME_BASE="${RUNTIME_BASE%/}"
-STATUS_FILE="${OBSIDIAN_SYNC_STATE_DIR:-${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}}/status.env"
+if [[ -n "${OBSIDIAN_SYNC_STATE_DIR:-}" ]]; then
+    STATUS_FILE="${OBSIDIAN_SYNC_STATE_DIR}/status.env"
+elif [[ "${OS_NAME}" == "Darwin" ]]; then
+    STATUS_FILE="${HOME}/Library/Caches/obsidian-gdrive-sync/status.env"
+else
+    RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+    RUNTIME_BASE="${RUNTIME_BASE%/}"
+    STATUS_FILE="${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}/status.env"
+fi
 
 failures=0
 warnings=0
@@ -89,18 +95,28 @@ else
     fi
 fi
 
-# 5. Last sync status
+# 5. Last sync status (parsed safely without 'source' so error text can never execute)
 if [[ -f "${STATUS_FILE}" ]]; then
-    # shellcheck disable=SC1090
-    source "${STATUS_FILE}"
+    LAST_STATUS=""
+    LAST_OK_EPOCH=0
+    FAIL_COUNT=0
+    LAST_ERROR_SUMMARY=""
+    while IFS='=' read -r k v; do
+        case "${k}" in
+            LAST_STATUS) LAST_STATUS="${v}" ;;
+            LAST_OK_EPOCH) LAST_OK_EPOCH="${v}" ;;
+            FAIL_COUNT) FAIL_COUNT="${v}" ;;
+            LAST_ERROR_SUMMARY) LAST_ERROR_SUMMARY="${v}" ;;
+        esac
+    done < "${STATUS_FILE}"
     now="$(date +%s)"
     age=$(( now - ${LAST_OK_EPOCH:-0} ))
-    if [[ "${LAST_STATUS:-}" == "ok" && "${FAIL_COUNT:-0}" == "0" ]]; then
+    if [[ "${LAST_STATUS}" == "ok" && "${FAIL_COUNT}" == "0" ]]; then
         ok "Last sync status: ok (${age}s ago)"
-    elif [[ "${LAST_STATUS:-}" == "offline" ]]; then
+    elif [[ "${LAST_STATUS}" == "offline" ]]; then
         warn "Last sync status: offline (last ok ${age}s ago)"
     else
-        fail "Last sync status: ${LAST_STATUS:-unknown} (fails=${FAIL_COUNT:-?}): ${LAST_ERROR_SUMMARY:-}"
+        fail "Last sync status: ${LAST_STATUS:-unknown} (fails=${FAIL_COUNT:-?}): ${LAST_ERROR_SUMMARY}"
     fi
 else
     warn "No status file yet at ${STATUS_FILE}"

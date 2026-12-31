@@ -41,9 +41,13 @@ done
 CONFIG_DIR="${HOME}/.config/obsidian-gdrive-sync"
 CONFIG_FILE="${CONFIG_DIR}/config.env"
 BIN_DIR="${HOME}/.local/bin"
-RUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-RUNTIME_BASE="${RUNTIME_BASE%/}"
-STATE_DIR="${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}"
+if [[ "${OS_NAME}" == "Darwin" ]]; then
+    STATE_DIR="${HOME}/Library/Caches/obsidian-gdrive-sync"
+else
+    RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+    RUNTIME_BASE="${RUNTIME_BASE%/}"
+    STATE_DIR="${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}"
+fi
 
 REMOTE_NAME="gdrive"
 if [[ -f "${CONFIG_FILE}" ]]; then

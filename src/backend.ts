@@ -74,9 +74,11 @@ export function isMacOS(): boolean {
 export function getPaths() {
   const home = os.homedir();
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const runtimeBase = (process.env.XDG_RUNTIME_DIR || os.tmpdir()).replace(/\/+$/, "");
+  const runtimeBase = (process.env.XDG_RUNTIME_DIR || "/tmp").replace(/\/+$/, "");
   const configDir = path.join(home, ".config", "obsidian-gdrive-sync");
-  const stateDir = path.join(runtimeBase, `obsidian-gdrive-sync-${uid}`);
+  const stateDir = isMacOS()
+    ? path.join(home, "Library", "Caches", "obsidian-gdrive-sync")
+    : path.join(runtimeBase, `obsidian-gdrive-sync-${uid}`);
   const binDir = path.join(home, ".local", "bin");
   const systemdDir = path.join(home, ".config", "systemd", "user");
   const bisyncCacheDir = isMacOS()
@@ -336,13 +338,16 @@ export function writeFilter(content: string, cfg?: SyncConfig): void {
   atomicWrite(filterPath, `${trimmed}\n`, 0o644);
 }
 
+export function canonicalBisyncSlug(p: string): string {
+  return p.trim().replace(/^\/+|\/+$/g, "").replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
 export function hasBisyncListingForPair(cfg?: SyncConfig): boolean {
   const { bisyncCacheDir } = getPaths();
   if (!fs.existsSync(bisyncCacheDir)) return false;
   const active = cfg || readConfig();
-  // rclone encodes "gdrive:Vault" -> "gdrive_Vault" and "/home/u/v" -> "home_u_v"
-  const remoteSlug = active.REMOTE_ROOT.trim().replace(/[:/\\]+/g, "_").replace(/^_+|_+$/g, "");
-  const vaultSlug = active.VAULT_ROOT.trim().replace(/^\/+|\/+$/g, "").replace(/[:/\\]+/g, "_");
+  const remoteSlug = canonicalBisyncSlug(active.REMOTE_ROOT);
+  const vaultSlug = canonicalBisyncSlug(expandHome(active.VAULT_ROOT));
   const expectedPrefix = `${remoteSlug}..${vaultSlug}.`;
   try {
     return fs.readdirSync(bisyncCacheDir).some((f) => f.startsWith(expectedPrefix) && f.endsWith(".lst"));
@@ -462,39 +467,67 @@ export async function checkPrerequisites(): Promise<Prerequisites> {
 
 export type RemoteFolderState = "has_files" | "empty_or_missing" | "auth_error";
 
-export async function inspectRemoteFolder(cfg: SyncConfig): Promise<{
+export async function inspectRemoteFolder(
+  cfg: SyncConfig,
+  filterContent?: string
+): Promise<{
   state: RemoteFolderState;
   fileCount: number;
   error?: string;
 }> {
-  const res = await runFile(
-    "rclone",
-    [
-      "lsf",
-      "-R",
-      "--files-only",
-      "--fast-list",
-      "--max-size",
-      cfg.MAX_SIZE.trim(),
-      cfg.REMOTE_ROOT.trim(),
-    ],
-    20000
-  );
-  if (!res.ok) {
-    const errLower = (res.stderr || "").toLowerCase();
-    if (errLower.includes("directory not found") || errLower.includes("object not found")) {
-      return { state: "empty_or_missing", fileCount: 0 };
-    }
-    return { state: "auth_error", fileCount: 0, error: (res.stderr || res.stdout).trim() };
+  let filterPath = cfg.FILTER_FILE.trim();
+  let tmpFilter: string | null = null;
+
+  if (filterContent && filterContent.trim()) {
+    tmpFilter = path.join(os.tmpdir(), `ogds-inspect-filter-${process.pid}-${Date.now()}.txt`);
+    fs.writeFileSync(tmpFilter, `${filterContent.trim()}\n`, "utf8");
+    filterPath = tmpFilter;
+  } else if (!fs.existsSync(filterPath)) {
+    tmpFilter = path.join(os.tmpdir(), `ogds-inspect-filter-${process.pid}-${Date.now()}.txt`);
+    fs.writeFileSync(tmpFilter, EMBEDDED_ASSETS.filterExample, "utf8");
+    filterPath = tmpFilter;
   }
-  const files = res.stdout
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith(".obsidian/") && !s.startsWith(".git/"));
-  return {
-    state: files.length > 0 ? "has_files" : "empty_or_missing",
-    fileCount: files.length,
-  };
+
+  try {
+    const res = await runFile(
+      "rclone",
+      [
+        "lsf",
+        "-R",
+        "--files-only",
+        "--fast-list",
+        "--filter-from",
+        filterPath,
+        "--max-size",
+        cfg.MAX_SIZE.trim(),
+        cfg.REMOTE_ROOT.trim(),
+      ],
+      20000
+    );
+    if (!res.ok) {
+      const errLower = (res.stderr || "").toLowerCase();
+      if (errLower.includes("directory not found") || errLower.includes("object not found")) {
+        return { state: "empty_or_missing", fileCount: 0 };
+      }
+      return { state: "auth_error", fileCount: 0, error: (res.stderr || res.stdout).trim() };
+    }
+    const files = res.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      state: files.length > 0 ? "has_files" : "empty_or_missing",
+      fileCount: files.length,
+    };
+  } finally {
+    if (tmpFilter) {
+      try {
+        fs.unlinkSync(tmpFilter);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export async function installDaemon(
@@ -543,7 +576,7 @@ export async function installDaemon(
     // rclone bisync aborts subsequent runs if BOTH sides have 0 files ("Empty prior Path1 listing").
     // If both local and remote have 0 user files on initial setup, seed Welcome.md so sync works immediately.
     if (countVaultUserFiles(cfg.VAULT_ROOT) === 0) {
-      const remoteCheck = await inspectRemoteFolder(cfg);
+      const remoteCheck = await inspectRemoteFolder(cfg, filterContent);
       if (remoteCheck.state === "empty_or_missing" && remoteCheck.fileCount === 0) {
         const welcomePath = path.join(cfg.VAULT_ROOT, "Welcome.md");
         if (!fs.existsSync(welcomePath)) {
@@ -763,9 +796,6 @@ export async function getDaemonState(): Promise<DaemonState> {
   if (isMacOS()) {
     const { uid } = getPaths();
     const res = await runFile("launchctl", ["print", `gui/${uid}/com.obsidian-gdrive-sync.watch`], 5000);
-    if (res.ok && res.stdout.includes("state = running")) {
-      return "running";
-    }
     return res.ok ? "running" : "stopped";
   }
 

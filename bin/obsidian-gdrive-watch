@@ -9,6 +9,7 @@ set -euo pipefail
 CONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"
 
 VAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"
+FILTER_FILE="${HOME}/.config/obsidian-gdrive-sync/filter.txt"
 DEBOUNCE_SECONDS=3
 MAX_DEBOUNCE_SECONDS=15
 POLL_AC_OBSIDIAN=10
@@ -21,6 +22,7 @@ if [[ -f "${CONFIG_FILE}" ]]; then
 fi
 
 VAULT_ROOT="${OBSIDIAN_SYNC_VAULT:-${VAULT_ROOT}}"
+FILTER_FILE="${OBSIDIAN_SYNC_FILTER:-${FILTER_FILE}}"
 SYNC_SCRIPT="${OBSIDIAN_SYNC_SCRIPT:-${HOME}/.local/bin/obsidian-gdrive-sync}"
 DEBOUNCE_SECONDS="${OBSIDIAN_SYNC_DEBOUNCE:-${DEBOUNCE_SECONDS}}"
 MAX_DEBOUNCE_SECONDS="${OBSIDIAN_SYNC_MAX_DEBOUNCE:-${MAX_DEBOUNCE_SECONDS}}"
@@ -31,17 +33,47 @@ OS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"
 
 EXCLUDE_REGEX='(/\.obsidian(/|$)|/\.git(/|$)|/recordings(/|$)|/_TO_TRASH(/|$)|\.partial$|\.tmp$|~$)'
 
+# Load allowed extensions dynamically from filter.txt ("+ *.ext") so custom user rules
+# (e.g. + *.canvas or + *.txt) also get instant local->Drive push.
+load_tracked_extensions() {
+    local exts=""
+    if [[ -f "${FILTER_FILE}" ]]; then
+        local line ext
+        while IFS= read -r line; do
+            case "${line}" in
+                "+ *."*)
+                    ext="$(printf '%s' "${line#+ *.}" | tr -d ' \r\t' | tr '[:upper:]' '[:lower:]')"
+                    if [[ -n "${ext}" ]]; then
+                        exts="${exts}|.${ext}"
+                    fi
+                    ;;
+            esac
+        done < "${FILTER_FILE}"
+    fi
+    if [[ -z "${exts}" ]]; then
+        exts="|.md|.pdf|.jsonl|.yaml|.yml|.json"
+    fi
+    printf '%s|\n' "${exts}"
+}
+
+TRACKED_EXTS="$(load_tracked_extensions)"
+
 is_tracked_file() {
     local path="$1"
-    local lower
+    local lower ext
     case "${path}" in
         */.obsidian/*|*/.git/*|*/recordings/*|*/_TO_TRASH/*) return 1 ;;
     esac
     lower="$(printf '%s' "${path}" | tr '[:upper:]' '[:lower:]')"
     case "${lower}" in
-        *.md|*.pdf|*.jsonl|*.yaml|*.yml|*.json) return 0 ;;
-        *) return 1 ;;
+        *.*)
+            ext=".${lower##*.}"
+            case "${TRACKED_EXTS}" in
+                *"|${ext}|"*) return 0 ;;
+            esac
+            ;;
     esac
+    return 1
 }
 
 is_obsidian_running() {
@@ -105,9 +137,15 @@ if [[ "${1:-}" == "--print-interval" ]]; then
     exit 0
 fi
 
-RUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-RUNTIME_BASE="${RUNTIME_BASE%/}"
-STATE_DIR="${OBSIDIAN_SYNC_STATE_DIR:-${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}}"
+if [[ -n "${OBSIDIAN_SYNC_STATE_DIR:-}" ]]; then
+    STATE_DIR="${OBSIDIAN_SYNC_STATE_DIR}"
+elif [[ "${OS_NAME}" == "Darwin" ]]; then
+    STATE_DIR="${HOME}/Library/Caches/obsidian-gdrive-sync"
+else
+    RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp}"
+    RUNTIME_BASE="${RUNTIME_BASE%/}"
+    STATE_DIR="${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}"
+fi
 mkdir -p "${STATE_DIR}"
 FIFO_PATH="${STATE_DIR}/watch.$$.fifo"
 
@@ -208,9 +246,9 @@ while true; do
     IFS= read -r -t "${remaining}" changed_path <&3 || read_rc=$?
 
     if (( read_rc == 0 )); then
-        # Ignore events emitted within 1s of our own rclone sync finishing
+        # Ignore buffered events flushed in the same instant our own sync finished
         now_ev="$(date +%s)"
-        if (( now_ev - LAST_SYNC_END_EPOCH <= 1 )); then
+        if (( now_ev <= LAST_SYNC_END_EPOCH )); then
             continue
         fi
         if ! is_tracked_file "${changed_path}"; then

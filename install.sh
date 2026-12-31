@@ -119,9 +119,9 @@ update_config_var() {
     local key="$1"
     local val="$2"
     local tmp="${CONFIG_FILE}.tmp.$$"
-    awk -v k="${key}" -v v="${val}" '
-        BEGIN { updated = 0 }
-        $0 ~ "^" k "=" { print k "=\"" v "\""; updated = 1; next }
+    CFG_KEY="${key}" CFG_VAL="${val}" awk '
+        BEGIN { k = ENVIRON["CFG_KEY"]; v = ENVIRON["CFG_VAL"]; updated = 0 }
+        index($0, k "=") == 1 { print k "=\"" v "\""; updated = 1; next }
         { print }
         END { if (!updated) print k "=\"" v "\"" }
     ' "${CONFIG_FILE}" > "${tmp}"
@@ -216,8 +216,8 @@ fi
 
 has_pair_listing() {
     local r_slug v_slug
-    r_slug="$(printf '%s' "${REMOTE_ROOT}" | sed -E 's|[:/\\]+|_|g; s|^_+||; s|_+$||')"
-    v_slug="$(printf '%s' "${VAULT_ROOT}" | sed -E 's|^/+||; s|/+$||; s|[:/\\]+|_|g')"
+    r_slug="$(printf '%s' "${REMOTE_ROOT}" | sed -E 's|^/+||; s|/+$||; s|[^A-Za-z0-9._-]|_|g')"
+    v_slug="$(printf '%s' "${VAULT_ROOT}" | sed -E 's|^/+||; s|/+$||; s|[^A-Za-z0-9._-]|_|g')"
     ls "${BISYNC_CACHE_DIR}/${r_slug}..${v_slug}."*.lst >/dev/null 2>&1
 }
 
