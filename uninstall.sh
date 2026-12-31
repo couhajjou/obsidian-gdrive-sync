@@ -8,15 +8,17 @@ OS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"
 PURGE_CONFIG=0
 PURGE_CACHE=0
 DELETE_REMOTE=0
+REMOVE_PLUGIN=0
 
 for arg in "$@"; do
     case "${arg}" in
         --purge-config) PURGE_CONFIG=1 ;;
         --purge-cache) PURGE_CACHE=1 ;;
         --delete-remote) DELETE_REMOTE=1 ;;
+        --remove-plugin) REMOVE_PLUGIN=1 ;;
         -h|--help)
             cat <<'EOF'
-Usage: ./uninstall.sh [--purge-config] [--purge-cache] [--delete-remote]
+Usage: ./uninstall.sh [--purge-config] [--purge-cache] [--delete-remote] [--remove-plugin]
 
 Removes background service, installed binaries, and runtime state.
 NEVER deletes Google Drive data or your local Obsidian vault.
@@ -25,6 +27,7 @@ Options:
   --purge-config   Also remove ~/.config/obsidian-gdrive-sync/ (config.env & filter.txt)
   --purge-cache    Also remove rclone bisync cache listings
   --delete-remote  Also delete the configured rclone remote from rclone.conf
+  --remove-plugin  Also remove the Obsidian companion plugin from <VAULT>/.obsidian/plugins/
 EOF
             exit 0
             ;;
@@ -75,6 +78,29 @@ fi
 
 rm -f "${BIN_DIR}/obsidian-gdrive-sync" "${BIN_DIR}/obsidian-gdrive-watch"
 rm -rf "${STATE_DIR}"
+
+if (( REMOVE_PLUGIN == 1 )) && [[ -n "${VAULT_ROOT:-}" ]]; then
+    PLUGIN_DEST="${VAULT_ROOT}/.obsidian/plugins/obsidian-gdrive-sync"
+    rm -rf "${PLUGIN_DEST}"
+    COMM_PLUGINS="${VAULT_ROOT}/.obsidian/community-plugins.json"
+    if [[ -f "${COMM_PLUGINS}" ]] && command -v python3 >/dev/null 2>&1; then
+        python3 - "${COMM_PLUGINS}" <<'PY'
+import json, sys
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, list) and "obsidian-gdrive-sync" in data:
+        data = [p for p in data if p != "obsidian-gdrive-sync"]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+except Exception:
+    pass
+PY
+    fi
+    echo "Removed Obsidian companion plugin from ${PLUGIN_DEST}"
+fi
 
 if (( PURGE_CONFIG == 1 )); then
     rm -rf "${CONFIG_DIR}"

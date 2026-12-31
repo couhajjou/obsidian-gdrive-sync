@@ -18,6 +18,7 @@ DO_RESYNC=0
 DO_DRY_RUN=0
 OVERWRITE_FILTER=0
 NON_INTERACTIVE=0
+WITH_PLUGIN=0
 
 while (( $# > 0 )); do
     case "$1" in
@@ -41,6 +42,10 @@ while (( $# > 0 )); do
             OVERWRITE_FILTER=1
             shift
             ;;
+        --with-plugin)
+            WITH_PLUGIN=1
+            shift
+            ;;
         -y|--yes)
             NON_INTERACTIVE=1
             shift
@@ -55,6 +60,7 @@ Options:
   --dry-run                Preview initial rclone bisync --resync without modifying files
   --resync                 Run initial rclone bisync --resync and start the background daemon
   --overwrite-filter       Reset ~/.config/obsidian-gdrive-sync/filter.txt from filter.txt.example
+  --with-plugin            Install/enable the Obsidian companion plugin in <VAULT>/.obsidian/plugins/
   -y, --yes                Non-interactive mode (accept defaults without prompting)
 EOF
             exit 0
@@ -144,6 +150,42 @@ mkdir -p "${VAULT_ROOT}"
 # 4. Install executables
 install -m 0755 "${SCRIPT_DIR}/bin/obsidian-gdrive-sync" "${BIN_DIR}/obsidian-gdrive-sync"
 install -m 0755 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" "${BIN_DIR}/obsidian-gdrive-watch"
+
+# 4b. Install or upgrade Obsidian companion plugin if requested or already installed
+PLUGIN_DEST="${VAULT_ROOT}/.obsidian/plugins/obsidian-gdrive-sync"
+if (( WITH_PLUGIN == 1 )) || [[ -d "${PLUGIN_DEST}" ]]; then
+    if [[ -f "${SCRIPT_DIR}/obsidian-plugin/main.js" ]]; then
+        mkdir -p "${PLUGIN_DEST}"
+        install -m 0644 "${SCRIPT_DIR}/obsidian-plugin/manifest.json" "${PLUGIN_DEST}/manifest.json"
+        install -m 0644 "${SCRIPT_DIR}/obsidian-plugin/main.js" "${PLUGIN_DEST}/main.js"
+        install -m 0644 "${SCRIPT_DIR}/obsidian-plugin/styles.css" "${PLUGIN_DEST}/styles.css"
+
+        COMM_PLUGINS="${VAULT_ROOT}/.obsidian/community-plugins.json"
+        if command -v python3 >/dev/null 2>&1; then
+            python3 - "${COMM_PLUGINS}" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+plugins = []
+if os.path.exists(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, list):
+                plugins = data
+    except Exception:
+        plugins = []
+if "obsidian-gdrive-sync" not in plugins:
+    plugins.append("obsidian-gdrive-sync")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(plugins, f, indent=2)
+        f.write("\n")
+PY
+        fi
+        echo "Installed Obsidian companion plugin in ${PLUGIN_DEST}"
+    else
+        echo "Warning: obsidian-plugin/main.js not found (run 'npm run build' in obsidian-plugin/)." >&2
+    fi
+fi
 
 # 5. Optional dry-run or initial resync
 if (( DO_DRY_RUN == 1 )); then

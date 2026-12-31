@@ -70,8 +70,8 @@ cd obsidian-gdrive-sync
 # 1. Preview what will sync (dry-run — makes zero changes)
 ./install.sh --remote "gdrive:Vault" --vault "~/Documents/Obsidian/DriveVault" --dry-run
 
-# 2. Initialize two-way sync and start the background daemon
-./install.sh --remote "gdrive:Vault" --vault "~/Documents/Obsidian/DriveVault" --resync
+# 2. Initialize two-way sync, start the background daemon, and install the Obsidian companion plugin
+./install.sh --remote "gdrive:Vault" --vault "~/Documents/Obsidian/DriveVault" --resync --with-plugin
 ```
 
 Verify everything is healthy:
@@ -81,6 +81,16 @@ Verify everything is healthy:
 ```
 
 Then open `~/Documents/Obsidian/DriveVault` in Obsidian. Keep `.obsidian/` local-only (it's excluded by `filter.txt` so devices never clash over open tabs or plugin caches).
+
+### Obsidian Companion Plugin (`Google Drive Sync (rclone)`)
+
+Passing `--with-plugin` installs a lightweight desktop-only companion plugin into `<VAULT>/.obsidian/plugins/obsidian-gdrive-sync/` (pre-built—no Node.js required on the target machine):
+
+- **Status bar & ribbon indicator:** Shows live daemon health (`Drive: 4s ago`, `Syncing…`, `Offline`, `Paused`, `OAuth expired`, or conflict count) by reading `status.env` locally with zero Drive API calls.
+- **Control Modal** *(click status bar, ribbon icon, or Command Palette → `Google Drive Sync: Show status & controls`)*: Trigger **Sync Now**, **Pause / Start / Restart Daemon**, **Re-sync (`--resync`)**, click to open any `*.conflict1` file directly in Obsidian, and inspect recent daemon logs.
+- **Settings Tab** *(Settings → Google Drive Sync)*: Edit `config.env` (remote, vault path, max size, adaptive poll intervals, debounce, timeouts) and `filter.txt` directly inside Obsidian, then click **Save & Restart Daemon** (or **Save & Re-sync** after filter edits).
+
+*(Developers modifying `obsidian-plugin/src/` can rebuild `main.js` with `cd obsidian-plugin && npm install && npm run build`.)*
 
 ### Upgrading later
 Re-running `./install.sh` safely upgrades the installed scripts and service templates **without** overwriting your `~/.config/obsidian-gdrive-sync/config.env` or `filter.txt`.
@@ -132,8 +142,8 @@ Cleanly stops and removes the background daemon, installed binaries, and runtime
 # Standard uninstall (preserves config.env, filter.txt, rclone.conf, and your vault)
 ./uninstall.sh
 
-# Also remove config.env, filter.txt, and rclone bisync cache
-./uninstall.sh --purge-config --purge-cache
+# Also remove config.env, filter.txt, rclone bisync cache, and the Obsidian companion plugin
+./uninstall.sh --purge-config --purge-cache --remove-plugin
 
 # Also delete the configured rclone remote from rclone.conf
 ./uninstall.sh --purge-config --purge-cache --delete-remote

@@ -337,6 +337,40 @@ for target_os in Linux Darwin; do
     fi
 done
 
+# --- Test 14: Obsidian companion plugin bundle & install/uninstall round-trip ---
+if [[ -f "${SCRIPT_DIR}/obsidian-plugin/main.js" && -f "${SCRIPT_DIR}/obsidian-plugin/manifest.json" && -f "${SCRIPT_DIR}/obsidian-plugin/styles.css" ]]; then
+    pass "Obsidian companion plugin bundle exists (main.js, manifest.json, styles.css)"
+else
+    fail "Obsidian companion plugin bundle missing"
+fi
+
+PLUG_HOME="${TMP_ROOT}/home_plug"
+PLUG_RT="${TMP_ROOT}/rt_plug"
+mkdir -p "${PLUG_HOME}/ObsVault/.obsidian" "${PLUG_RT}"
+printf '[\n  "obsidian-minimal-settings"\n]\n' > "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json"
+
+HOME="${PLUG_HOME}" XDG_RUNTIME_DIR="${PLUG_RT}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote "gdrive:TestVault" --vault "${PLUG_HOME}/ObsVault" --with-plugin --yes >/dev/null 2>&1
+
+if [[ -f "${PLUG_HOME}/ObsVault/.obsidian/plugins/obsidian-gdrive-sync/main.js" ]] && \
+   grep -q '"obsidian-gdrive-sync"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json" && \
+   grep -q '"obsidian-minimal-settings"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json"; then
+    pass "install.sh --with-plugin installs plugin and preserves existing community-plugins.json entries"
+else
+    fail "install.sh --with-plugin failed to install or broke community-plugins.json"
+fi
+
+HOME="${PLUG_HOME}" XDG_RUNTIME_DIR="${PLUG_RT}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/uninstall.sh" --remove-plugin >/dev/null 2>&1
+
+if [[ ! -d "${PLUG_HOME}/ObsVault/.obsidian/plugins/obsidian-gdrive-sync" ]] && \
+   ! grep -q '"obsidian-gdrive-sync"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json" && \
+   grep -q '"obsidian-minimal-settings"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json"; then
+    pass "uninstall.sh --remove-plugin removes companion plugin while keeping other plugins intact"
+else
+    fail "uninstall.sh --remove-plugin cleanup check failed"
+fi
+
 echo "---"
 echo "Test summary: ${PASS} passed, ${FAIL} failed."
 (( FAIL == 0 ))

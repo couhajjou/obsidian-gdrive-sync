@@ -5,3 +5,4 @@ rclone.conf
 *.token
 *secret*
 *.log
+obsidian-plugin/node_modules/

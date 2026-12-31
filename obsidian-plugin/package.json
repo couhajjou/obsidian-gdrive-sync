@@ -1,0 +1,17 @@
+{
+  "name": "obsidian-gdrive-sync-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Obsidian companion UI for obsidian-gdrive-sync rclone daemon",
+  "scripts": {
+    "build": "node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.7.0"
+  }
+}
