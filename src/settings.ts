@@ -1,14 +1,20 @@
 import { App, FileSystemAdapter, Modal, Notice, PluginSettingTab, Setting } from "obsidian";
+import * as fs from "fs";
+import * as path from "path";
 import {
   checkPrerequisites,
   configExists,
   countVaultUserFiles,
+  formatRelativeAge,
   getDaemonState,
   hasBisyncListingForPair,
+  inspectRemoteFolder,
   installDaemon,
   Prerequisites,
   readConfig,
   readFilter,
+  readRecentLogs,
+  readSyncStatus,
   restartDaemon,
   runDryRun,
   runResync,
@@ -21,25 +27,29 @@ import {
   writeConfig,
   writeFilter,
 } from "./backend";
+import { createDriveIconEl } from "./icons";
 import type ObsidianGDriveSyncPlugin from "./main";
 
 class ConfirmModal extends Modal {
   private titleText: string;
-  private messageText: string;
+  private bodyParagraphs: string[];
   private confirmLabel: string;
+  private dangerous: boolean;
   private onConfirm: () => Promise<void>;
 
   constructor(
     app: App,
     titleText: string,
-    messageText: string,
+    bodyParagraphs: string[],
     confirmLabel: string,
+    dangerous: boolean,
     onConfirm: () => Promise<void>
   ) {
     super(app);
     this.titleText = titleText;
-    this.messageText = messageText;
+    this.bodyParagraphs = bodyParagraphs;
     this.confirmLabel = confirmLabel;
+    this.dangerous = dangerous;
     this.onConfirm = onConfirm;
   }
 
@@ -47,11 +57,16 @@ class ConfirmModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.createEl("h2", { text: this.titleText });
-    contentEl.createEl("p", { text: this.messageText });
+    for (const p of this.bodyParagraphs) {
+      contentEl.createEl("p", { text: p });
+    }
     const row = contentEl.createDiv({ cls: "ogds-actions" });
     const cancelBtn = row.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
-    const okBtn = row.createEl("button", { text: this.confirmLabel, cls: "mod-warning" });
+    const okBtn = row.createEl("button", {
+      text: this.confirmLabel,
+      cls: this.dangerous ? "mod-warning" : "mod-cta",
+    });
     okBtn.addEventListener("click", async () => {
       this.close();
       await this.onConfirm();
@@ -73,430 +88,608 @@ class OutputModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.createEl("h2", { text: this.titleText });
-    contentEl.createEl("pre", { cls: "ogds-log-box ogds-log-box-tall", text: this.outputText || "(no output)" });
+    contentEl.createEl("pre", {
+      cls: "ogds-log-box ogds-log-box-tall",
+      text: this.outputText || "(no output)",
+    });
     const row = contentEl.createDiv({ cls: "ogds-actions" });
     const closeBtn = row.createEl("button", { text: "Close", cls: "mod-cta" });
     closeBtn.addEventListener("click", () => this.close());
   }
 }
 
+type SpeedPreset = "fast" | "balanced" | "saver";
+
+function detectSpeedPreset(cfg: SyncConfig): SpeedPreset {
+  if (cfg.POLL_AC_OBSIDIAN <= 15) return "fast";
+  if (cfg.POLL_AC_OBSIDIAN <= 35) return "balanced";
+  return "saver";
+}
+
+function applySpeedPreset(cfg: SyncConfig, preset: SpeedPreset): void {
+  if (preset === "fast") {
+    cfg.POLL_AC_OBSIDIAN = 10;
+    cfg.POLL_BAT_OBSIDIAN = 20;
+    cfg.POLL_BACKGROUND = 60;
+    cfg.DEBOUNCE_SECONDS = 3;
+  } else if (preset === "balanced") {
+    cfg.POLL_AC_OBSIDIAN = 30;
+    cfg.POLL_BAT_OBSIDIAN = 60;
+    cfg.POLL_BACKGROUND = 120;
+    cfg.DEBOUNCE_SECONDS = 5;
+  } else {
+    cfg.POLL_AC_OBSIDIAN = 60;
+    cfg.POLL_BAT_OBSIDIAN = 120;
+    cfg.POLL_BACKGROUND = 300;
+    cfg.DEBOUNCE_SECONDS = 5;
+  }
+}
+
+function splitRemoteRoot(remoteRoot: string): { remote: string; folder: string } {
+  const idx = remoteRoot.indexOf(":");
+  if (idx <= 0) {
+    return { remote: "gdrive:", folder: remoteRoot.replace(/^\/+|\/+$/g, "") || "Vault" };
+  }
+  return {
+    remote: remoteRoot.slice(0, idx + 1),
+    folder: remoteRoot.slice(idx + 1).replace(/^\/+|\/+$/g, ""),
+  };
+}
+
 export class SyncSettingTab extends PluginSettingTab {
   private plugin: ObsidianGDriveSyncPlugin;
-  private draft!: SyncConfig;
-  private draftFilter = "";
-  private filterChanged = false;
-  private setupContainer: HTMLElement | null = null;
 
   constructor(app: App, plugin: ObsidianGDriveSyncPlugin) {
     super(app, plugin);
     this.plugin = plugin;
   }
 
-  private getCurrentVaultBasePath(): string | undefined {
+  private getCurrentVaultPath(): string {
     const adapter = this.app.vault.adapter;
     if (adapter instanceof FileSystemAdapter) {
       return adapter.getBasePath();
     }
-    return undefined;
+    return "";
   }
 
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
-
-    this.draft = readConfig(this.getCurrentVaultBasePath());
-    this.draftFilter = readFilter(this.draft);
-    this.filterChanged = false;
-
-    containerEl.createEl("h2", { text: "Google Drive Sync (rclone daemon)" });
-    containerEl.createEl("p", {
-      text: "Installs and manages the native OS background sync daemon (systemd on Linux, launchd on macOS), editing ~/.config/obsidian-gdrive-sync/config.env and filter.txt directly.",
+    containerEl.createEl("h2", { text: "Google Drive Sync" });
+    const loading = containerEl.createEl("p", {
+      text: "Checking connection…",
       cls: "setting-item-description",
     });
 
-    const currentVaultPath = this.getCurrentVaultBasePath();
-    if (
-      configExists() &&
-      currentVaultPath &&
-      currentVaultPath.replace(/\/+$/, "") !== this.draft.VAULT_ROOT.replace(/\/+$/, "")
-    ) {
-      containerEl.createDiv({
-        cls: "ogds-warn-box",
-        text: `Heads up: The background sync daemon is currently linked to '${this.draft.VAULT_ROOT}', which is different from this open vault ('${currentVaultPath}'). Saving or resyncing here would retarget your global sync daemon.`,
+    void this.renderContent(loading);
+  }
+
+  private async renderContent(loadingEl: HTMLElement): Promise<void> {
+    const { containerEl } = this;
+    const openVaultPath = this.getCurrentVaultPath();
+    const prereqs = await checkPrerequisites();
+    loadingEl.remove();
+
+    const hasSavedConfig = configExists();
+    const savedCfg = readConfig(openVaultPath);
+
+    // SAFETY LOCK: Another vault is already actively configured on this machine
+    const isLinkedElsewhere =
+      hasSavedConfig &&
+      prereqs.installStatus !== "not_installed" &&
+      Boolean(openVaultPath) &&
+      openVaultPath.replace(/\/+$/, "") !== savedCfg.VAULT_ROOT.replace(/\/+$/, "");
+
+    if (isLinkedElsewhere) {
+      this.renderLockedOtherVault(containerEl, savedCfg);
+      return;
+    }
+
+    const isConnected =
+      hasSavedConfig &&
+      prereqs.installStatus !== "not_installed" &&
+      hasBisyncListingForPair(savedCfg);
+
+    if (!isConnected) {
+      this.renderSetupWizard(containerEl, prereqs, savedCfg, openVaultPath);
+    } else {
+      await this.renderConnectedDashboard(containerEl, prereqs, savedCfg);
+    }
+  }
+
+  // --- View 1: Protective Lock when opened inside a different vault ---
+  private renderLockedOtherVault(containerEl: HTMLElement, savedCfg: SyncConfig): void {
+    const otherName = path.basename(savedCfg.VAULT_ROOT) || savedCfg.VAULT_ROOT;
+    const card = containerEl.createDiv({ cls: "ogds-setup-card" });
+    card.createEl("h3", { text: `Already Syncing "${otherName}"`, cls: "ogds-setup-title" });
+    card.createEl("p", {
+      text: `Google Drive Sync is currently active for "${otherName}" (${savedCfg.VAULT_ROOT} ↔ ${savedCfg.REMOTE_ROOT}). Only one vault is synced at a time so two vaults can never accidentally mix.`,
+    });
+    card.createEl("p", {
+      text: `Open "${otherName}" in Obsidian to manage its sync settings—or disconnect it first if you want to switch to this vault instead.`,
+      cls: "setting-item-description",
+    });
+
+    const row = card.createDiv({ cls: "ogds-settings-actions" });
+    const disconnectBtn = row.createEl("button", {
+      text: `Disconnect "${otherName}"`,
+      cls: "mod-warning",
+    });
+    disconnectBtn.addEventListener("click", () => {
+      new ConfirmModal(
+        this.app,
+        `Disconnect "${otherName}"?`,
+        [
+          `This stops background syncing for "${otherName}".`,
+          "No files on Google Drive or on your computer will be deleted.",
+        ],
+        "Disconnect",
+        true,
+        async () => {
+          const { configFile } = await import("./backend").then((m) => m.getPaths());
+          await uninstallDaemon();
+          try {
+            fs.rmSync(configFile, { force: true });
+          } catch {
+            // ignore
+          }
+          new Notice(`Disconnected "${otherName}". You can now set up this vault.`);
+          await this.plugin.refreshStatus(true);
+          this.display();
+        }
+      ).open();
+    });
+  }
+
+  // --- View 2: Guided 3-Step First-Time Setup Wizard ---
+  private renderSetupWizard(
+    containerEl: HTMLElement,
+    prereqs: Prerequisites,
+    initialCfg: SyncConfig,
+    openVaultPath: string
+  ): void {
+    const vaultPath = openVaultPath || initialCfg.VAULT_ROOT;
+    const vaultName = path.basename(vaultPath) || "Vault";
+    const parsed = splitRemoteRoot(initialCfg.REMOTE_ROOT);
+
+    let selectedRemote =
+      prereqs.remotes.includes(parsed.remote)
+        ? parsed.remote
+        : prereqs.remotes[0] || "gdrive:";
+    let folderName = parsed.folder || vaultName;
+
+    containerEl.createEl("p", {
+      text: "Sync this vault two-ways with a folder on your Google Drive.",
+      cls: "setting-item-description",
+    });
+
+    // Step 1: Check Tools & Account
+    const step1 = containerEl.createDiv({ cls: "ogds-setup-card" });
+    step1.createEl("h3", { text: "1. Check Requirements", cls: "ogds-setup-title" });
+
+    const grid = step1.createDiv({ cls: "ogds-grid" });
+    const addRow = (k: string, v: string, state: "ok" | "warn" | "error") => {
+      grid.createDiv({ cls: "ogds-grid-label", text: k });
+      grid.createDiv({ cls: `ogds-grid-value ogds-check-${state}`, text: v });
+    };
+
+    addRow(
+      "rclone",
+      prereqs.rcloneVersion ? "✓ Installed" : `✗ Missing — install with: ${prereqs.installHint}`,
+      prereqs.rcloneVersion ? "ok" : "error"
+    );
+    addRow(
+      "Instant file watcher",
+      prereqs.watcherInstalled
+        ? `✓ Installed (${prereqs.watcherName})`
+        : `! Optional — install with: ${prereqs.installHint}`,
+      prereqs.watcherInstalled ? "ok" : "warn"
+    );
+    addRow(
+      "Google Drive login",
+      prereqs.remotes.length > 0
+        ? `✓ Connected (${prereqs.remotes.join(", ")})`
+        : "✗ Not signed in yet — run 'rclone config' in your terminal",
+      prereqs.remotes.length > 0 ? "ok" : "error"
+    );
+
+    if (!prereqs.rcloneVersion || prereqs.remotes.length === 0) {
+      const helpActions = step1.createDiv({ cls: "ogds-settings-actions" });
+      if (!prereqs.rcloneVersion) {
+        const copyInstall = helpActions.createEl("button", { text: "Copy Install Command" });
+        copyInstall.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(prereqs.installHint.replace(/\s+\(or.*\)$/, ""));
+          new Notice("Copied install command to clipboard.");
+        });
+      } else if (prereqs.remotes.length === 0) {
+        const copyCfg = helpActions.createEl("button", { text: "Copy 'rclone config' Command" });
+        copyCfg.addEventListener("click", async () => {
+          await navigator.clipboard.writeText("rclone config");
+          new Notice("Copied 'rclone config' to clipboard.");
+        });
+      }
+      const recheckBtn = helpActions.createEl("button", { text: "Check Again", cls: "mod-cta" });
+      recheckBtn.addEventListener("click", () => this.display());
+      return;
+    }
+
+    // Step 2: Choose Google Drive Folder (vault path is locked automatically!)
+    const step2 = containerEl.createDiv({ cls: "ogds-setup-card" });
+    step2.createEl("h3", { text: "2. Choose Google Drive Folder", cls: "ogds-setup-title" });
+
+    if (prereqs.remotes.length > 1) {
+      new Setting(step2)
+        .setName("Google Drive account")
+        .setDesc("Choose which configured rclone remote to use.")
+        .addDropdown((dd) => {
+          for (const r of prereqs.remotes) {
+            dd.addOption(r, r);
+          }
+          dd.setValue(selectedRemote);
+          dd.onChange((val) => {
+            selectedRemote = val;
+            updatePreview();
+          });
+        });
+    }
+
+    let previewEl: HTMLElement | null = null;
+    const updatePreview = () => {
+      if (!previewEl) return;
+      const cleanFolder = folderName.trim().replace(/^\/+|\/+$/g, "");
+      previewEl.setText(
+        cleanFolder
+          ? `Will sync: ${selectedRemote}${cleanFolder}  ↔  ${vaultPath}`
+          : "Enter a folder name on Google Drive (syncing the entire root Drive is disabled for safety)."
+      );
+    };
+
+    new Setting(step2)
+      .setName("Folder name on Google Drive")
+      .setDesc("Dedicated folder for this vault (created automatically if it doesn't exist yet).")
+      .addText((text) =>
+        text
+          .setPlaceholder(vaultName)
+          .setValue(folderName)
+          .onChange((val) => {
+            folderName = val;
+            updatePreview();
+          })
+      );
+
+    previewEl = step2.createEl("p", { cls: "setting-item-description ogds-preview-line" });
+    updatePreview();
+
+    // Step 3: Safe Start
+    const step3 = containerEl.createDiv({ cls: "ogds-setup-card" });
+    step3.createEl("h3", { text: "3. Start Syncing", cls: "ogds-setup-title" });
+    step3.createEl("p", {
+      text: "Syncs Markdown notes, JSON/YAML data, and PDFs (up to 20 MB). Keeps .obsidian settings local so devices never clash.",
+      cls: "setting-item-description",
+    });
+
+    const actions = step3.createDiv({ cls: "ogds-settings-actions" });
+
+    const buildDraftConfig = (): SyncConfig => {
+      const cleanFolder = folderName.trim().replace(/^\/+|\/+$/g, "");
+      return {
+        ...initialCfg,
+        REMOTE_ROOT: `${selectedRemote}${cleanFolder}`,
+        VAULT_ROOT: vaultPath,
+      };
+    };
+
+    const startBtn = actions.createEl("button", {
+      text: "Connect & Start Sync",
+      cls: "mod-cta",
+    });
+
+    const previewBtn = actions.createEl("button", { text: "Preview Files First" });
+
+    previewBtn.addEventListener("click", async () => {
+      const cfg = buildDraftConfig();
+      const err = validateConfig(cfg);
+      if (err) {
+        new Notice(err, 6000);
+        return;
+      }
+      const n = new Notice("Checking files on Google Drive…", 0);
+      const res = await runDryRun(cfg, readFilter(cfg));
+      n.hide();
+      new OutputModal(
+        this.app,
+        res.ok ? "Sync Preview (No Changes Made)" : "Preview Error",
+        [res.stdout, res.stderr].filter(Boolean).join("\n").trim()
+      ).open();
+    });
+
+    startBtn.addEventListener("click", async () => {
+      const cfg = buildDraftConfig();
+      const err = validateConfig(cfg);
+      if (err) {
+        new Notice(err, 6000);
+        return;
+      }
+
+      startBtn.disabled = true;
+      const checkNotice = new Notice("Checking local and Google Drive folders…", 0);
+      const localCount = countVaultUserFiles(cfg.VAULT_ROOT);
+      const alreadyLinked = hasBisyncListingForPair(cfg);
+      const remoteInfo = await inspectRemoteFolder(cfg);
+      checkNotice.hide();
+      startBtn.disabled = false;
+
+      if (remoteInfo.state === "auth_error") {
+        new Notice(
+          `Could not reach ${cfg.REMOTE_ROOT}: ${remoteInfo.error?.slice(0, 160) || "Check rclone login"}`,
+          8000
+        );
+        return;
+      }
+
+      const doInstallAndStart = async (mode: "path1" | "newer") => {
+        const n = new Notice("Setting up background sync & syncing files…", 0);
+        const res = await installDaemon(cfg, readFilter(cfg), true, mode);
+        n.hide();
+        if (res.ok) {
+          new Notice("Google Drive Sync is live!");
+        } else {
+          new Notice(`Setup failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8000);
+        }
+        await this.plugin.refreshStatus(true);
+        this.display();
+      };
+
+      // BLOCK accidental mixing when BOTH local and remote already contain unlinked files!
+      if (!alreadyLinked && localCount > 0 && remoteInfo.state === "has_files") {
+        const localLabel = localCount >= 500 ? "500+" : String(localCount);
+        new ConfirmModal(
+          this.app,
+          "Hold On — Both Folders Already Have Files",
+          [
+            `This Obsidian vault already has ${localLabel} file(s), and "${cfg.REMOTE_ROOT}" on Google Drive also has ${remoteInfo.fileCount} file(s).`,
+            "• Want to download an existing Google Drive vault? Cancel and open a new empty Obsidian vault first.",
+            "• Want to back up this vault to Google Drive? Cancel and type a new folder name in Step 2.",
+            "Only click Merge below if both folders are already copies of the exact same vault (keeps newer files on collisions).",
+          ],
+          "Merge Both (Keep Newer Files)",
+          true,
+          async () => {
+            await doInstallAndStart("newer");
+          }
+        ).open();
+        return;
+      }
+
+      await doInstallAndStart("newer");
+    });
+  }
+
+  // --- View 3: Clean Connected Dashboard ---
+  private async renderConnectedDashboard(
+    containerEl: HTMLElement,
+    prereqs: Prerequisites,
+    cfg: SyncConfig
+  ): Promise<void> {
+    const status = readSyncStatus(cfg.VAULT_ROOT);
+    const parsed = splitRemoteRoot(cfg.REMOTE_ROOT);
+    const vaultName = path.basename(cfg.VAULT_ROOT) || cfg.VAULT_ROOT;
+
+    // 1. Status & Quick Actions Card
+    const card = containerEl.createDiv({ cls: "ogds-setup-card" });
+    const header = card.createDiv({ cls: "ogds-modal-header" });
+    const titleWrap = header.createDiv({ cls: "ogds-title-inline" });
+    const icon = createDriveIconEl(titleWrap, 18);
+    icon.classList.add(
+      status.lastStatus.startsWith("error")
+        ? "ogds-state-error"
+        : prereqs.daemonState !== "running"
+          ? "ogds-state-stopped"
+          : status.lastStatus === "offline" || status.conflicts.length > 0
+            ? "ogds-state-warn"
+            : "ogds-state-ok"
+    );
+    titleWrap.createEl("h3", {
+      text:
+        prereqs.daemonState === "running"
+          ? `Connected to "${parsed.folder}"`
+          : `Paused ("${parsed.folder}")`,
+      cls: "ogds-setup-title",
+    });
+
+    const grid = card.createDiv({ cls: "ogds-grid" });
+    const addRow = (k: string, v: string) => {
+      grid.createDiv({ cls: "ogds-grid-label", text: k });
+      grid.createDiv({ cls: "ogds-grid-value", text: v });
+    };
+    addRow("Google Drive folder", cfg.REMOTE_ROOT);
+    addRow("Obsidian vault", `${vaultName} (${cfg.VAULT_ROOT})`);
+    addRow("Last synced", formatRelativeAge(status.lastOkEpoch));
+
+    if (status.lastErrorSummary && status.lastStatus.startsWith("error")) {
+      card.createDiv({
+        cls: "ogds-error-box",
+        text: status.lastErrorSummary,
       });
     }
 
-    // Dynamic Setup & Daemon Lifecycle panel
-    this.setupContainer = containerEl.createDiv({ cls: "ogds-setup-card" });
-    this.setupContainer.createEl("p", { text: "Checking prerequisites & daemon status…", cls: "setting-item-description" });
-    void this.renderSetupCard();
+    if (prereqs.installStatus === "outdated") {
+      card.createDiv({
+        cls: "ogds-warn-box",
+        text: "A newer version of the background sync helper is bundled with this plugin update.",
+      });
+    }
 
-    // Core paths
-    containerEl.createEl("h3", { text: "Vault & Remote" });
+    const actions = card.createDiv({ cls: "ogds-settings-actions" });
+
+    if (prereqs.installStatus === "outdated") {
+      const updateBtn = actions.createEl("button", {
+        text: "Update Background Helper",
+        cls: "mod-cta",
+      });
+      updateBtn.addEventListener("click", async () => {
+        const n = new Notice("Updating background helper…", 0);
+        const res = await installDaemon(cfg, readFilter(cfg), false);
+        n.hide();
+        new Notice(res.ok ? "Background helper updated!" : `Update failed: ${res.stderr}`, 5000);
+        await this.plugin.refreshStatus(true);
+        this.display();
+      });
+    }
+
+    const syncBtn = actions.createEl("button", {
+      text: "Sync Now",
+      cls: prereqs.installStatus === "up_to_date" ? "mod-cta" : "",
+    });
+    syncBtn.addEventListener("click", async () => {
+      const n = new Notice("Syncing with Google Drive…", 0);
+      const res = await triggerManualSync();
+      n.hide();
+      new Notice(res.ok ? "All changes synced." : `Sync failed: ${res.stderr.slice(0, 160)}`, res.ok ? 3000 : 8000);
+      await this.plugin.refreshStatus(true);
+      this.display();
+    });
+
+    const pauseResumeBtn = actions.createEl("button", {
+      text: prereqs.daemonState === "running" ? "Pause Sync" : "Resume Sync",
+    });
+    pauseResumeBtn.addEventListener("click", async () => {
+      const state = await getDaemonState();
+      const res = state === "running" ? await stopDaemon() : await startDaemon();
+      new Notice(
+        res.ok
+          ? state === "running"
+            ? "Sync paused."
+            : "Sync resumed."
+          : `Failed: ${res.stderr.slice(0, 160)}`
+      );
+      await this.plugin.refreshStatus(true);
+      this.display();
+    });
+
+    const disconnectBtn = actions.createEl("button", {
+      text: "Disconnect",
+      cls: "mod-warning",
+    });
+    disconnectBtn.addEventListener("click", () => {
+      new ConfirmModal(
+        this.app,
+        "Disconnect Google Drive Sync?",
+        [
+          "This stops and removes the background sync service.",
+          "Your notes in Obsidian and on Google Drive stay completely untouched.",
+        ],
+        "Disconnect",
+        true,
+        async () => {
+          const res = await uninstallDaemon();
+          new Notice(res.ok ? "Disconnected Google Drive Sync." : `Failed: ${res.stderr}`, 5000);
+          await this.plugin.refreshStatus(true);
+          this.display();
+        }
+      ).open();
+    });
+
+    // 2. Simple Everyday Preferences (auto-save on change!)
+    containerEl.createEl("h3", { text: "Preferences" });
 
     new Setting(containerEl)
-      .setName("Google Drive remote folder")
-      .setDesc("rclone remote and folder path (e.g. gdrive:Vault). Changing this requires Re-sync.")
-      .addText((text) =>
-        text
-          .setPlaceholder("gdrive:Vault")
-          .setValue(this.draft.REMOTE_ROOT)
-          .onChange((val) => {
-            this.draft.REMOTE_ROOT = val;
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Local Obsidian vault path")
-      .setDesc("Absolute path to the local vault synced with REMOTE_ROOT (defaults to current vault).")
-      .addText((text) =>
-        text
-          .setPlaceholder("~/Documents/Obsidian/DriveVault")
-          .setValue(this.draft.VAULT_ROOT)
-          .onChange((val) => {
-            this.draft.VAULT_ROOT = val;
-          })
-      );
+      .setName("Sync speed")
+      .setDesc("Controls how often Google Drive is checked for remote edits (local saves always push within a few seconds).")
+      .addDropdown((dd) => {
+        dd.addOption("fast", "Fast — every 10s on power, 20s on battery (Recommended)");
+        dd.addOption("balanced", "Balanced — every 30s on power, 60s on battery");
+        dd.addOption("saver", "Battery Saver — every 60s");
+        dd.setValue(detectSpeedPreset(cfg));
+        dd.onChange(async (val) => {
+          applySpeedPreset(cfg, val as SpeedPreset);
+          writeConfig(cfg);
+          await restartDaemon();
+          new Notice("Sync speed updated.");
+          await this.plugin.refreshStatus(true);
+        });
+      });
 
     new Setting(containerEl)
       .setName("Maximum file size")
-      .setDesc("Files larger than this are skipped (rclone size syntax, e.g. 20M).")
-      .addText((text) =>
-        text
-          .setPlaceholder("20M")
-          .setValue(this.draft.MAX_SIZE)
-          .onChange((val) => {
-            this.draft.MAX_SIZE = val;
-          })
-      );
+      .setDesc("Larger files (such as videos or big archives) are skipped automatically.")
+      .addDropdown((dd) => {
+        const choices = ["10M", "20M", "50M", "100M"];
+        if (!choices.includes(cfg.MAX_SIZE)) {
+          dd.addOption(cfg.MAX_SIZE, `${cfg.MAX_SIZE} (Custom)`);
+        }
+        dd.addOption("10M", "10 MB");
+        dd.addOption("20M", "20 MB (Recommended)");
+        dd.addOption("50M", "50 MB");
+        dd.addOption("100M", "100 MB");
+        dd.setValue(cfg.MAX_SIZE);
+        dd.onChange(async (val) => {
+          cfg.MAX_SIZE = val;
+          writeConfig(cfg);
+          const n = new Notice("Updating max file size…", 0);
+          await runResync("newer");
+          n.hide();
+          new Notice("Maximum file size updated.");
+          await this.plugin.refreshStatus(true);
+        });
+      });
 
-    // Adaptive polling & debounce
-    containerEl.createEl("h3", { text: "Adaptive Polling & Debounce" });
+    // 3. Collapsed Advanced Section (out of the way for most users)
+    const details = containerEl.createEl("details", { cls: "ogds-advanced-details" });
+    details.createEl("summary", { text: "Advanced (Synced File Types & Diagnostics)" });
 
-    new Setting(containerEl)
-      .setName("Poll interval — Obsidian open + AC / Desktop (seconds)")
-      .setDesc("How often Drive -> Local syncs while Obsidian is open on AC power or Mac mini.")
-      .addText((text) =>
-        text.setValue(String(this.draft.POLL_AC_OBSIDIAN)).onChange((val) => {
-          this.draft.POLL_AC_OBSIDIAN = Number(val);
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Poll interval — Obsidian open + Battery (seconds)")
-      .setDesc("How often Drive -> Local syncs while Obsidian is open on laptop battery.")
-      .addText((text) =>
-        text.setValue(String(this.draft.POLL_BAT_OBSIDIAN)).onChange((val) => {
-          this.draft.POLL_BAT_OBSIDIAN = Number(val);
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Poll interval — Background / Obsidian closed (seconds)")
-      .setDesc("How often Drive -> Local syncs when Obsidian is not running.")
-      .addText((text) =>
-        text.setValue(String(this.draft.POLL_BACKGROUND)).onChange((val) => {
-          this.draft.POLL_BACKGROUND = Number(val);
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Local edit debounce (seconds)")
-      .setDesc("Wait this many quiet seconds after saving a note before pushing to Drive.")
-      .addText((text) =>
-        text.setValue(String(this.draft.DEBOUNCE_SECONDS)).onChange((val) => {
-          this.draft.DEBOUNCE_SECONDS = Number(val);
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Max debounce cap (seconds)")
-      .setDesc("Force a sync even during continuous typing after this many seconds.")
-      .addText((text) =>
-        text.setValue(String(this.draft.MAX_DEBOUNCE_SECONDS)).onChange((val) => {
-          this.draft.MAX_DEBOUNCE_SECONDS = Number(val);
-        })
-      );
-
-    // Resilience
-    containerEl.createEl("h3", { text: "Resilience & Alerting" });
-
-    new Setting(containerEl)
-      .setName("Bisync timeout")
-      .setDesc("Kill a hung rclone process after this duration (e.g. 120s).")
-      .addText((text) =>
-        text.setValue(this.draft.BISYNC_TIMEOUT).onChange((val) => {
-          this.draft.BISYNC_TIMEOUT = val;
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Transient failure alert threshold")
-      .setDesc("Consecutive network/API errors before sending a desktop notification.")
-      .addText((text) =>
-        text.setValue(String(this.draft.TRANSIENT_ALERT_THRESHOLD)).onChange((val) => {
-          this.draft.TRANSIENT_ALERT_THRESHOLD = Number(val);
-        })
-      );
-
-    // Filter rules (full-width vertical layout)
-    containerEl.createEl("h3", { text: "Filter Rules (filter.txt)" });
-    const filterSetting = new Setting(containerEl)
-      .setName("rclone --filter-from rules")
-      .setDesc("Note: changing filter rules requires clicking 'Save & Re-sync' so rclone bisync updates its filter hash.")
+    let draftFilter = readFilter(cfg);
+    const filterSetting = new Setting(details)
+      .setName("Synced file rules (filter.txt)")
+      .setDesc("Controls which file types and folders are included or ignored.")
       .addTextArea((area) => {
         area.inputEl.addClass("ogds-filter-textarea");
-        area.setValue(this.draftFilter).onChange((val) => {
-          this.draftFilter = val;
-          this.filterChanged = true;
+        area.setValue(draftFilter).onChange((val) => {
+          draftFilter = val;
         });
       });
     filterSetting.settingEl.addClass("ogds-setting-vertical");
 
-    // Save buttons
-    new Setting(containerEl)
-      .addButton((btn) =>
-        btn
-          .setButtonText("Save & Restart Daemon")
-          .setCta()
-          .onClick(async () => {
-            await this.saveAll(false);
-          })
-      )
-      .addButton((btn) =>
-        btn.setButtonText("Save & Re-sync (--resync)").onClick(async () => {
-          await this.confirmResyncIfNeeded(async () => {
-            await this.saveAll(true);
-          });
-        })
+    const advActions = details.createDiv({ cls: "ogds-settings-actions" });
+
+    const saveFilterBtn = advActions.createEl("button", {
+      text: "Save File Rules",
+      cls: "mod-cta",
+    });
+    saveFilterBtn.addEventListener("click", async () => {
+      try {
+        writeFilter(draftFilter, cfg);
+      } catch (e) {
+        new Notice((e as Error).message, 6000);
+        return;
+      }
+      const n = new Notice("Applying new file rules…", 0);
+      const res = await runResync("newer");
+      n.hide();
+      new Notice(
+        res.ok ? "File rules saved and applied." : `Saved, but apply failed: ${res.stderr.slice(0, 160)}`,
+        res.ok ? 4000 : 8000
       );
-  }
-
-  private async confirmResyncIfNeeded(action: () => Promise<void>): Promise<void> {
-    const existingFiles = countVaultUserFiles(this.draft.VAULT_ROOT);
-    const alreadyLinked = hasBisyncListingForPair(this.draft);
-
-    if (existingFiles > 0 && !alreadyLinked) {
-      const countLabel = existingFiles >= 500 ? "500+" : String(existingFiles);
-      new ConfirmModal(
-        this.app,
-        "Warning: Non-Empty Unlinked Vault!",
-        `'${this.draft.VAULT_ROOT}' already contains ${countLabel} file(s) and has never been linked to '${this.draft.REMOTE_ROOT}'. Running --resync will MERGE local files up into Google Drive and pull remote files into this folder (overwriting matching filenames). Use an empty folder for a clean pull, or run Dry-Run Preview first.`,
-        "Merge & Re-sync Anyway",
-        action
-      ).open();
-      return;
-    }
-
-    await action();
-  }
-
-  private async renderSetupCard(): Promise<void> {
-    if (!this.setupContainer) return;
-    const prereqs: Prerequisites = await checkPrerequisites();
-    this.setupContainer.empty();
-
-    this.setupContainer.createEl("h3", { text: "Setup & Daemon Status", cls: "ogds-setup-title" });
-
-    const grid = this.setupContainer.createDiv({ cls: "ogds-grid" });
-    const addCheck = (label: string, text: string, state: "ok" | "warn" | "error") => {
-      grid.createDiv({ cls: "ogds-grid-label", text: label });
-      const val = grid.createDiv({ cls: `ogds-grid-value ogds-check-${state}` });
-      val.setText(text);
-    };
-
-    if (prereqs.rcloneVersion) {
-      addCheck("rclone", `✓ ${prereqs.rcloneVersion}`, "ok");
-    } else {
-      addCheck("rclone", `✗ Not found — run: ${prereqs.installHint}`, "error");
-    }
-
-    if (prereqs.watcherInstalled) {
-      addCheck("File watcher", `✓ ${prereqs.watcherName} installed (instant local → Drive)`, "ok");
-    } else {
-      addCheck("File watcher", `! ${prereqs.watcherName} missing (polling-only fallback — run: ${prereqs.installHint})`, "warn");
-    }
-
-    if (prereqs.remotes.length > 0) {
-      addCheck("rclone remotes", `✓ ${prereqs.remotes.join(", ")}`, "ok");
-    } else {
-      addCheck("rclone remotes", "✗ None configured — run 'rclone config' in terminal first", "error");
-    }
-
-    const installLabel =
-      prereqs.installStatus === "up_to_date"
-        ? "✓ Installed & up to date"
-        : prereqs.installStatus === "outdated"
-          ? "! Update available (click Update Daemon)"
-          : "✗ Not installed yet";
-    addCheck(
-      "Daemon scripts",
-      installLabel,
-      prereqs.installStatus === "up_to_date" ? "ok" : prereqs.installStatus === "outdated" ? "warn" : "error"
-    );
-
-    addCheck(
-      "Service state",
-      prereqs.daemonState === "running"
-        ? "✓ Running in background"
-        : prereqs.hasBisyncListing
-          ? "! Stopped / paused"
-          : "! Needs initial --resync",
-      prereqs.daemonState === "running" ? "ok" : "warn"
-    );
-
-    // Primary lifecycle buttons
-    const actionsRow = this.setupContainer.createDiv({ cls: "ogds-settings-actions" });
-
-    const installBtnText =
-      prereqs.installStatus === "not_installed"
-        ? "Install Daemon"
-        : prereqs.installStatus === "outdated"
-          ? "Update Daemon"
-          : "Reinstall Scripts";
-
-    const installBtn = actionsRow.createEl("button", {
-      text: installBtnText,
-      cls: prereqs.installStatus !== "up_to_date" ? "mod-cta" : "",
-    });
-    installBtn.disabled = !prereqs.rcloneVersion;
-    installBtn.addEventListener("click", async () => {
-      const n = new Notice(`${installBtnText}…`, 0);
-      const res = await installDaemon(this.draft, this.draftFilter, false);
-      n.hide();
-      if (res.ok) {
-        new Notice(res.stdout || "Daemon installed.", 5000);
-      } else {
-        new Notice(`Install failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8000);
-      }
       await this.plugin.refreshStatus(true);
-      await this.renderSetupCard();
     });
 
-    const dryRunBtn = actionsRow.createEl("button", { text: "Dry-Run Preview" });
-    dryRunBtn.disabled = !prereqs.rcloneVersion || prereqs.remotes.length === 0;
-    dryRunBtn.addEventListener("click", async () => {
-      const n = new Notice("Running rclone bisync --dry-run…", 0);
-      const res = await runDryRun(this.draft, this.draftFilter);
+    const repairBtn = advActions.createEl("button", { text: "Repair Connection" });
+    repairBtn.addEventListener("click", async () => {
+      const n = new Notice("Repairing sync baseline…", 0);
+      const res = await installDaemon(cfg, draftFilter, true, "newer");
       n.hide();
-      const combined = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
-      new OutputModal(
-        this.app,
-        res.ok ? "Dry-Run Preview (No Changes Made)" : "Dry-Run Failed",
-        combined
-      ).open();
+      new Notice(
+        res.ok ? "Connection repaired and synced." : `Repair failed: ${(res.stderr || res.stdout).slice(0, 180)}`,
+        res.ok ? 4000 : 8000
+      );
+      await this.plugin.refreshStatus(true);
+      this.display();
     });
 
-    const initResyncBtn = actionsRow.createEl("button", {
-      text: prereqs.hasBisyncListing ? "Install & Re-sync" : "Install & Initial Sync (--resync)",
-      cls: !prereqs.hasBisyncListing && prereqs.remotes.length > 0 ? "mod-cta" : "",
+    const logsBtn = advActions.createEl("button", { text: "View Recent Logs" });
+    logsBtn.addEventListener("click", async () => {
+      const logs = await readRecentLogs(40);
+      new OutputModal(this.app, "Recent Sync Activity", logs).open();
     });
-    initResyncBtn.disabled = !prereqs.rcloneVersion || prereqs.remotes.length === 0;
-    initResyncBtn.addEventListener("click", async () => {
-      await this.confirmResyncIfNeeded(async () => {
-        const n = new Notice("Installing daemon & running bisync --resync…", 0);
-        const res = await installDaemon(this.draft, this.draftFilter, true);
-        n.hide();
-        if (res.ok) {
-          new Notice(res.stdout || "Installed, synced, and started daemon.", 5000);
-        } else {
-          new Notice(`Failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8000);
-        }
-        await this.plugin.refreshStatus(true);
-        await this.renderSetupCard();
-      });
-    });
-
-    if (prereqs.installStatus !== "not_installed") {
-      const syncNowBtn = actionsRow.createEl("button", {
-        text: "Sync Now",
-        cls: prereqs.installStatus === "up_to_date" && prereqs.hasBisyncListing ? "mod-cta" : "",
-      });
-      syncNowBtn.addEventListener("click", async () => {
-        const n = new Notice("Syncing with Google Drive…", 0);
-        const res = await triggerManualSync();
-        n.hide();
-        new Notice(res.ok ? "Sync completed." : `Sync failed: ${res.stderr.slice(0, 180)}`, res.ok ? 3000 : 8000);
-        await this.plugin.refreshStatus(true);
-        await this.renderSetupCard();
-      });
-
-      const toggleBtn = actionsRow.createEl("button", {
-        text: prereqs.daemonState === "running" ? "Pause Daemon" : "Start Daemon",
-      });
-      toggleBtn.addEventListener("click", async () => {
-        const state = await getDaemonState();
-        const res = state === "running" ? await stopDaemon() : await startDaemon();
-        new Notice(
-          res.ok
-            ? state === "running"
-              ? "Daemon paused."
-              : "Daemon started."
-            : `Failed: ${res.stderr.slice(0, 160)}`
-        );
-        await this.plugin.refreshStatus(true);
-        await this.renderSetupCard();
-      });
-
-      const uninstallBtn = actionsRow.createEl("button", { text: "Uninstall Daemon", cls: "mod-warning" });
-      uninstallBtn.addEventListener("click", () => {
-        new ConfirmModal(
-          this.app,
-          "Uninstall Background Daemon?",
-          "This stops and removes the OS service and ~/.local/bin/obsidian-gdrive-{sync,watch}. Your Google Drive data, local vault, and config.env will NOT be deleted.",
-          "Uninstall Daemon",
-          async () => {
-            const res = await uninstallDaemon();
-            new Notice(res.ok ? res.stdout : `Uninstall failed: ${res.stderr}`, 6000);
-            await this.plugin.refreshStatus(true);
-            await this.renderSetupCard();
-          }
-        ).open();
-      });
-    }
-  }
-
-  private async saveAll(withResync: boolean): Promise<void> {
-    const err = validateConfig(this.draft);
-    if (err) {
-      new Notice(`Invalid setting: ${err}`, 6000);
-      return;
-    }
-
-    try {
-      writeConfig(this.draft);
-      if (this.filterChanged) {
-        writeFilter(this.draftFilter, this.draft);
-      }
-    } catch (e) {
-      new Notice(`Failed to save config: ${(e as Error).message}`, 8000);
-      return;
-    }
-
-    if (withResync) {
-      const n = new Notice("Saved config. Running bisync --resync…", 0);
-      const res = await runResync();
-      n.hide();
-      if (res.ok) {
-        new Notice("Config saved and bisync --resync completed.");
-      } else {
-        new Notice(`Config saved, but --resync failed: ${(res.stderr || res.stdout).slice(0, 180)}`, 8000);
-      }
-    } else {
-      const res = await restartDaemon();
-      if (res.ok) {
-        new Notice(
-          this.filterChanged
-            ? "Saved & restarted daemon. Tip: you edited filter.txt — click 'Save & Re-sync' if bisync reports a filter change."
-            : "Configuration saved and daemon restarted."
-        );
-      } else {
-        new Notice(`Saved config, but daemon restart failed: ${res.stderr.slice(0, 160)}`, 8000);
-      }
-    }
-
-    this.filterChanged = false;
-    await this.plugin.refreshStatus(true);
-    await this.renderSetupCard();
   }
 }

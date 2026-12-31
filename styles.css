@@ -221,3 +221,38 @@
   max-height: 360px;
   margin-bottom: 12px;
 }
+
+.ogds-title-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ogds-title-inline .ogds-setup-title {
+  margin: 0;
+}
+
+.ogds-preview-line {
+  font-family: var(--font-monospace);
+  margin: 8px 0 0 0;
+}
+
+.ogds-advanced-details {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+}
+
+.ogds-advanced-details > summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.ogds-advanced-details[open] > summary {
+  margin-bottom: 12px;
+  color: var(--text-normal);
+}

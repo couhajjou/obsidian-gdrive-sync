@@ -151,6 +151,16 @@ fi
 # Load active config
 # shellcheck disable=SC1090
 source "${CONFIG_FILE}"
+
+remote_sub="${REMOTE_ROOT#*:}"
+remote_sub="${remote_sub#/}"
+remote_sub="${remote_sub%/}"
+if [[ "${REMOTE_ROOT}" != *:* || -z "${remote_sub}" || "${remote_sub}" == "." ]]; then
+    echo "SAFETY ABORT: Refusing to sync entire Google Drive root ('${REMOTE_ROOT}')." >&2
+    echo "Specify a dedicated folder on Google Drive, e.g. --remote gdrive:Vault" >&2
+    exit 2
+fi
+
 mkdir -p "${VAULT_ROOT}"
 
 # 4. Install executables

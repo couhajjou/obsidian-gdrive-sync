@@ -466,7 +466,11 @@ const repoDir = process.argv[4];
   assert.strictEqual(up.ok, true);
   assert.strictEqual(backend.getDaemonInstallStatus(), "up_to_date");
 
-  // 5. Create a vault note, verify non-empty unlinked vault detection, then uninstallDaemon()
+  // 5. Create a vault note, verify non-empty unlinked vault detection & root-Drive block, then uninstallDaemon()
+  assert.notStrictEqual(backend.validateConfig({ ...cfg, REMOTE_ROOT: "gdrive:" }), null);
+  assert.notStrictEqual(backend.validateConfig({ ...cfg, REMOTE_ROOT: "gdrive:/" }), null);
+  assert.strictEqual(backend.validateConfig({ ...cfg, REMOTE_ROOT: "gdrive:Vault" }), null);
+
   fs.writeFileSync(path.join(vaultDir, "note.md"), "# keep me\n");
   assert.strictEqual(backend.countVaultUserFiles(vaultDir), 1);
   assert.strictEqual(backend.hasBisyncListingForPair(cfg), false);
@@ -496,6 +500,21 @@ guard_rc=0
 HOME="${GUARD_HOME}" OBSIDIAN_SYNC_OS=Linux \
     "${SCRIPT_DIR}/install.sh" --remote "gdrive:Vault" --vault "${GUARD_HOME}/ExistingMainVault" --resync --yes >/dev/null 2>&1 || guard_rc=$?
 assert_eq "2" "${guard_rc}" "install.sh --resync safely aborts (exit 2) on non-empty unlinked vault"
+
+# --- Test 17: Both CLI sync and install.sh block bare root Google Drive (gdrive:) ---
+root_rc=0
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_REMOTE="gdrive:" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 || root_rc=$?
+assert_eq "2" "${root_rc}" "obsidian-gdrive-sync refuses bare root remote 'gdrive:' (exit 2)"
+
+inst_root_rc=0
+HOME="${GUARD_HOME}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote "gdrive:/" --vault "${GUARD_HOME}/EmptyVault" --yes >/dev/null 2>&1 || inst_root_rc=$?
+assert_eq "2" "${inst_root_rc}" "install.sh refuses bare root remote 'gdrive:/' (exit 2)"
 
 echo "---"
 echo "Test summary: ${PASS} passed, ${FAIL} failed."

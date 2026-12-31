@@ -1,17 +1,13 @@
 import { App, Modal, Notice } from "obsidian";
 import {
   checkOnlineNow,
-  countVaultUserFiles,
   DaemonState,
   formatRelativeAge,
   getCurrentPollInterval,
   getDaemonState,
-  hasBisyncListingForPair,
   readConfig,
   readRecentLogs,
   readSyncStatus,
-  restartDaemon,
-  runResync,
   startDaemon,
   stopDaemon,
   triggerManualSync,
@@ -36,7 +32,10 @@ export class SyncControlModal extends Modal {
     this.contentEl.empty();
   }
 
-  private async runAction(label: string, fn: () => Promise<{ ok: boolean; stderr: string; stdout: string }>) {
+  private async runAction(
+    label: string,
+    fn: () => Promise<{ ok: boolean; stderr: string; stdout: string }>
+  ) {
     if (this.busy) return;
     this.busy = true;
     const notice = new Notice(`${label}…`, 0);
@@ -44,7 +43,7 @@ export class SyncControlModal extends Modal {
       const res = await fn();
       notice.hide();
       if (res.ok) {
-        new Notice(`${label} completed.`);
+        new Notice(`${label} done.`);
       } else {
         const msg = (res.stderr || res.stdout || "Unknown error").trim().slice(0, 200);
         new Notice(`${label} failed: ${msg}`, 8000);
@@ -66,7 +65,7 @@ export class SyncControlModal extends Modal {
       getDaemonState(),
       checkOnlineNow(),
       getCurrentPollInterval(),
-      readRecentLogs(20),
+      readRecentLogs(15),
     ]);
 
     const effectiveStatus = !online ? "offline" : status.lastStatus;
@@ -78,68 +77,47 @@ export class SyncControlModal extends Modal {
     const stateClass = this.computeStateClass(daemon, effectiveStatus, status.conflicts.length);
     const badgeIcon = createDriveIconEl(badge, 14);
     badgeIcon.classList.add(stateClass);
-    badge.createSpan({ text: this.computeBadgeLabel(daemon, effectiveStatus, status.conflicts.length) });
+    badge.createSpan({
+      text: this.computeBadgeLabel(daemon, effectiveStatus, status.conflicts.length),
+    });
 
-    // Metadata grid
     const grid = contentEl.createDiv({ cls: "ogds-grid" });
     const addRow = (k: string, v: string) => {
       grid.createDiv({ cls: "ogds-grid-label", text: k });
       grid.createDiv({ cls: "ogds-grid-value", text: v });
     };
-    addRow("Remote", cfg.REMOTE_ROOT);
-    addRow("Local Vault", cfg.VAULT_ROOT);
-    addRow("Daemon", daemon === "running" ? `active (poll: ${interval})` : daemon);
-    addRow("Last Sync OK", formatRelativeAge(status.lastOkEpoch));
-    addRow("Filter", `${cfg.FILTER_FILE} (≤ ${cfg.MAX_SIZE})`);
+    addRow("Google Drive folder", cfg.REMOTE_ROOT);
+    addRow("Last synced", formatRelativeAge(status.lastOkEpoch));
+    addRow("Status", daemon === "running" ? `Active (checks every ${interval})` : "Paused");
 
     if (status.lastErrorSummary && status.lastStatus.startsWith("error")) {
       contentEl.createDiv({
         cls: "ogds-error-box",
-        text: `Error (${status.lastStatus}, fails=${status.failCount}): ${status.lastErrorSummary}`,
+        text: status.lastErrorSummary,
       });
     }
 
-    // Action buttons
     const actions = contentEl.createDiv({ cls: "ogds-actions" });
 
     const syncBtn = actions.createEl("button", { text: "Sync Now", cls: "mod-cta" });
     syncBtn.disabled = this.busy;
     syncBtn.addEventListener("click", () => {
-      void this.runAction("Syncing DriveVault", triggerManualSync);
+      void this.runAction("Syncing", triggerManualSync);
     });
 
     if (daemon === "running") {
-      const pauseBtn = actions.createEl("button", { text: "Pause Daemon" });
+      const pauseBtn = actions.createEl("button", { text: "Pause Sync" });
       pauseBtn.disabled = this.busy;
       pauseBtn.addEventListener("click", () => {
-        void this.runAction("Pausing daemon", stopDaemon);
-      });
-
-      const restartBtn = actions.createEl("button", { text: "Restart Daemon" });
-      restartBtn.disabled = this.busy;
-      restartBtn.addEventListener("click", () => {
-        void this.runAction("Restarting daemon", restartDaemon);
+        void this.runAction("Pausing sync", stopDaemon);
       });
     } else {
-      const startBtn = actions.createEl("button", { text: "Start Daemon" });
+      const startBtn = actions.createEl("button", { text: "Resume Sync" });
       startBtn.disabled = this.busy;
       startBtn.addEventListener("click", () => {
-        void this.runAction("Starting daemon", startDaemon);
+        void this.runAction("Resuming sync", startDaemon);
       });
     }
-
-    const resyncBtn = actions.createEl("button", { text: "Re-sync (--resync)" });
-    resyncBtn.disabled = this.busy;
-    resyncBtn.addEventListener("click", () => {
-      const existing = countVaultUserFiles(cfg.VAULT_ROOT);
-      if (existing > 0 && !hasBisyncListingForPair(cfg)) {
-        const ok = window.confirm(
-          `Warning: '${cfg.VAULT_ROOT}' already has ${existing >= 500 ? "500+" : existing} file(s) and is not linked to '${cfg.REMOTE_ROOT}'. --resync will merge both sides and may overwrite matching filenames. Continue?`
-        );
-        if (!ok) return;
-      }
-      void this.runAction("Running bisync --resync", runResync);
-    });
 
     const settingsBtn = actions.createEl("button", { text: "Settings" });
     settingsBtn.addEventListener("click", () => {
@@ -154,7 +132,7 @@ export class SyncControlModal extends Modal {
     // Conflicts section
     if (status.conflicts.length > 0) {
       const conflictsBox = contentEl.createDiv({ cls: "ogds-conflicts" });
-      conflictsBox.createEl("h4", { text: `Conflicts (${status.conflicts.length})` });
+      conflictsBox.createEl("h4", { text: `Conflicts to Review (${status.conflicts.length})` });
       for (const relPath of status.conflicts) {
         const row = conflictsBox.createDiv({ cls: "ogds-conflict-item" });
         row.createSpan({ text: relPath });
@@ -166,10 +144,10 @@ export class SyncControlModal extends Modal {
       }
     }
 
-    // Recent logs
-    const logsBox = contentEl.createDiv({ cls: "ogds-logs" });
-    logsBox.createEl("h4", { text: "Recent Daemon Logs" });
-    logsBox.createEl("pre", { cls: "ogds-log-box", text: logs });
+    // Collapsed recent logs
+    const details = contentEl.createEl("details", { cls: "ogds-advanced-details" });
+    details.createEl("summary", { text: "Recent activity log" });
+    details.createEl("pre", { cls: "ogds-log-box", text: logs });
   }
 
   private computeStateClass(daemon: DaemonState, lastStatus: string, conflicts: number): string {
@@ -180,12 +158,12 @@ export class SyncControlModal extends Modal {
   }
 
   private computeBadgeLabel(daemon: DaemonState, lastStatus: string, conflicts: number): string {
-    if (lastStatus === "error:oauth") return "OAuth Expired";
-    if (lastStatus === "error:resync") return "Needs Resync";
+    if (lastStatus === "error:oauth") return "Sign-in Expired";
+    if (lastStatus === "error:resync") return "Needs Repair";
     if (lastStatus.startsWith("error") || lastStatus === "preflight_error") return "Sync Error";
-    if (daemon === "stopped") return "Daemon Paused";
+    if (daemon === "stopped") return "Paused";
     if (lastStatus === "offline") return "Offline";
     if (conflicts > 0) return `${conflicts} Conflict${conflicts === 1 ? "" : "s"}`;
-    return "Healthy";
+    return "Connected";
   }
 }

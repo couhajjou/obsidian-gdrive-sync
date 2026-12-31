@@ -240,11 +240,17 @@ export function readConfig(fallbackVaultRoot?: string): SyncConfig {
 }
 
 export function validateConfig(cfg: SyncConfig): string | null {
-  if (!cfg.REMOTE_ROOT.trim() || !cfg.REMOTE_ROOT.includes(":")) {
-    return "Remote folder must look like 'gdrive:Vault' (remote name followed by ':').";
+  const trimmedRemote = cfg.REMOTE_ROOT.trim();
+  const colonIdx = trimmedRemote.indexOf(":");
+  if (!trimmedRemote || colonIdx <= 0) {
+    return "Choose a Google Drive remote and folder name (e.g. gdrive:Vault).";
   }
-  if (/[\n\r"$`\\]/.test(cfg.REMOTE_ROOT) || /[\n\r"$`\\]/.test(cfg.VAULT_ROOT) || /[\n\r"$`\\]/.test(cfg.FILTER_FILE)) {
-    return "Paths and remote names must not contain quotes, newlines, backticks, or '$'.";
+  const remoteFolder = trimmedRemote.slice(colonIdx + 1).replace(/^\/+|\/+$/g, "");
+  if (!remoteFolder || remoteFolder === "." || remoteFolder.includes("..")) {
+    return "For your safety, syncing the entire root of Google Drive is blocked. Enter a dedicated folder name (e.g. Vault).";
+  }
+  if (/[\n\r"$`\\]/.test(trimmedRemote) || /[\n\r"$`\\]/.test(cfg.VAULT_ROOT) || /[\n\r"$`\\]/.test(cfg.FILTER_FILE)) {
+    return "Folder names and paths must not contain quotes, newlines, backticks, or '$'.";
   }
   if (!cfg.VAULT_ROOT.trim()) {
     return "Local vault path cannot be empty.";
@@ -454,10 +460,48 @@ export async function checkPrerequisites(): Promise<Prerequisites> {
   };
 }
 
+export type RemoteFolderState = "has_files" | "empty_or_missing" | "auth_error";
+
+export async function inspectRemoteFolder(cfg: SyncConfig): Promise<{
+  state: RemoteFolderState;
+  fileCount: number;
+  error?: string;
+}> {
+  const res = await runFile(
+    "rclone",
+    [
+      "lsf",
+      "-R",
+      "--files-only",
+      "--fast-list",
+      "--max-size",
+      cfg.MAX_SIZE.trim(),
+      cfg.REMOTE_ROOT.trim(),
+    ],
+    20000
+  );
+  if (!res.ok) {
+    const errLower = (res.stderr || "").toLowerCase();
+    if (errLower.includes("directory not found") || errLower.includes("object not found")) {
+      return { state: "empty_or_missing", fileCount: 0 };
+    }
+    return { state: "auth_error", fileCount: 0, error: (res.stderr || res.stdout).trim() };
+  }
+  const files = res.stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith(".obsidian/") && !s.startsWith(".git/"));
+  return {
+    state: files.length > 0 ? "has_files" : "empty_or_missing",
+    fileCount: files.length,
+  };
+}
+
 export async function installDaemon(
   cfg: SyncConfig,
   filterContent: string,
-  withResync: boolean
+  withResync: boolean,
+  resyncMode: "path1" | "newer" = "newer"
 ): Promise<CommandResult> {
   const err = validateConfig(cfg);
   if (err) {
@@ -502,6 +546,8 @@ export async function installDaemon(
         cfg.REMOTE_ROOT.trim(),
         cfg.VAULT_ROOT.trim(),
         "--resync",
+        "--resync-mode",
+        resyncMode,
         "--fast-list",
         "--filter-from",
         cfg.FILTER_FILE.trim(),
@@ -763,7 +809,7 @@ export async function restartDaemon(): Promise<CommandResult> {
   return runFile("systemctl", ["--user", "restart", "obsidian-gdrive-sync-watch.service"], 10000);
 }
 
-export async function runResync(): Promise<CommandResult> {
+export async function runResync(resyncMode: "path1" | "newer" = "newer"): Promise<CommandResult> {
   const cfg = readConfig();
   if (!fs.existsSync(cfg.FILTER_FILE)) {
     return { ok: false, code: 2, stdout: "", stderr: `Filter file not found: ${cfg.FILTER_FILE}` };
@@ -779,6 +825,8 @@ export async function runResync(): Promise<CommandResult> {
       cfg.REMOTE_ROOT,
       cfg.VAULT_ROOT,
       "--resync",
+      "--resync-mode",
+      resyncMode,
       "--fast-list",
       "--filter-from",
       cfg.FILTER_FILE,

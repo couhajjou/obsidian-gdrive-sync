@@ -61,10 +61,10 @@ brew install rclone fswatch
    couhajjou/obsidian-gdrive-sync
    ```
 3. Enable **Google Drive Sync (rclone)** in **Settings → Community plugins** *(turn off Restricted mode once if prompted)*.
-4. Open **Settings → Google Drive Sync (rclone)**:
-   - Verify the prerequisite checks (`rclone`, watcher, remotes).
-   - Set **Google Drive remote folder** (e.g. `gdrive:Vault`) — **Local Obsidian vault path** auto-fills with your currently open vault.
-   - Click **Dry-Run Preview** to verify which files match, then click **Install & Initial Sync (`--resync`)**.
+4. Open **Settings → Google Drive Sync (rclone)** — a guided 3-step setup card walks you through:
+   - **1. Check Requirements:** Verifies `rclone`, the instant file watcher, and your Google Drive login (with one-click copy buttons if anything is missing).
+   - **2. Choose Google Drive Folder:** Type a dedicated folder name on Google Drive (e.g. `Vault`) — your open Obsidian vault is selected automatically so you can never mistype a local path, and syncing the entire root of Google Drive is blocked for safety.
+   - **3. Start Syncing:** Click **Connect & Start Sync** (or **Preview Files First**). It automatically checks both folders first and stops with a protective prompt if *both* folders already contain unlinked files, so two different vaults can never accidentally mix.
 
 > **Privacy & consent:** The plugin never installs scripts or services automatically on load — it only installs, updates, or uninstalls the background daemon when you click the buttons in Settings.
 
@@ -108,13 +108,15 @@ The color-coded Google Drive triangle icon appears in both the **status bar** an
 
 ---
 
-## Configuration & Upgrading
+## Safety Guardrails & Everyday Preferences
 
-Settings are stored in **`~/.config/obsidian-gdrive-sync/config.env`** and **`~/.config/obsidian-gdrive-sync/filter.txt`** (editable directly inside Obsidian Settings or any text editor):
+Once connected, **Settings → Google Drive Sync** switches to a clean dashboard:
 
-- Click **Save & Restart Daemon** after changing poll intervals, debounce timings, `MAX_SIZE`, timeouts, or alert thresholds.
-- Click **Save & Re-sync (`--resync`)** after editing **`filter.txt`** or **`REMOTE_ROOT`** (required so `rclone bisync` updates its filter hash).
-- When you update the plugin via BRAT, Settings automatically detects if newer daemon scripts are bundled and shows **Update Daemon** for a one-click upgrade.
+- **One vault at a time (no accidental vault mixing):** If you open another vault while sync is active elsewhere, Settings shows a protective lock card (`Already Syncing "…"`) instead of overwriting or retargeting your sync.
+- **Root-Drive protection:** Syncing the bare root of Google Drive (`gdrive:`) is blocked in both the UI and CLI—a dedicated Drive subfolder is always required.
+- **Two simple everyday controls:** **Sync speed** (*Fast*, *Balanced*, *Battery Saver*) and **Maximum file size** (*10 MB – 100 MB*), applied immediately on change.
+- **Advanced section (collapsed by default):** Edit synced file rules (`filter.txt`), repair the sync baseline, or view recent logs—saving file rules automatically handles re-linking behind the scenes with zero `rclone` jargon.
+- **One-click updates:** When you update the plugin via BRAT, Settings detects if newer background scripts are bundled and shows **Update Background Helper**.
 
 ---
 

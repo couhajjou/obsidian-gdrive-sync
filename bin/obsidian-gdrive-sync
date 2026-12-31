@@ -295,6 +295,19 @@ now="$(date +%s)"
 LAST_RUN_EPOCH="${now}"
 
 # Hard safety preflight guards
+remote_subpath="${REMOTE_ROOT#*:}"
+remote_subpath="${remote_subpath#/}"
+remote_subpath="${remote_subpath%/}"
+if [[ "${REMOTE_ROOT}" != *:* || -z "${remote_subpath}" || "${remote_subpath}" == "." ]]; then
+    LAST_STATUS="preflight_error"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    LAST_ERROR_SUMMARY="Refusing to sync entire Google Drive root ('${REMOTE_ROOT}'); specify a dedicated subfolder (e.g. gdrive:Vault)."
+    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2
+    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"
+    save_state
+    exit 2
+fi
+
 if [[ ! -s "${FILTER_FILE}" ]]; then
     LAST_STATUS="preflight_error"
     FAIL_COUNT=$((FAIL_COUNT + 1))
