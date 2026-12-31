@@ -539,6 +539,23 @@ export async function installDaemon(
   // 4. Optional initial --resync
   if (withResync) {
     await stopDaemon();
+
+    // rclone bisync aborts subsequent runs if BOTH sides have 0 files ("Empty prior Path1 listing").
+    // If both local and remote have 0 user files on initial setup, seed Welcome.md so sync works immediately.
+    if (countVaultUserFiles(cfg.VAULT_ROOT) === 0) {
+      const remoteCheck = await inspectRemoteFolder(cfg);
+      if (remoteCheck.state === "empty_or_missing" && remoteCheck.fileCount === 0) {
+        const welcomePath = path.join(cfg.VAULT_ROOT, "Welcome.md");
+        if (!fs.existsSync(welcomePath)) {
+          fs.writeFileSync(
+            welcomePath,
+            "# Welcome\n\nThis Obsidian vault is connected to Google Drive via `obsidian-gdrive-sync`.\n",
+            "utf8"
+          );
+        }
+      }
+    }
+
     const resyncRes = await runFile(
       "rclone",
       [

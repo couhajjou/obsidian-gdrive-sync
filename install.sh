@@ -237,6 +237,13 @@ if (( DO_RESYNC == 1 )); then
     fi
 
     echo "Running initial rclone bisync --resync: ${REMOTE_ROOT} -> ${VAULT_ROOT}..."
+    if (( existing_count == 0 )); then
+        remote_count="$(rclone lsf -R --files-only --fast-list --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" "${REMOTE_ROOT}" 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
+        if [[ "${remote_count}" == "0" && ! -f "${VAULT_ROOT}/Welcome.md" ]]; then
+            printf '# Welcome\n\nThis Obsidian vault is connected to Google Drive via `obsidian-gdrive-sync`.\n' > "${VAULT_ROOT}/Welcome.md"
+            echo "Both local and remote vaults were empty — created Welcome.md so rclone bisync initializes a non-empty baseline."
+        fi
+    fi
     rclone bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" \
         --resync --fast-list \
         --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" \

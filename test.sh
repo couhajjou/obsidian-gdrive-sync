@@ -516,6 +516,41 @@ HOME="${GUARD_HOME}" OBSIDIAN_SYNC_OS=Linux \
     "${SCRIPT_DIR}/install.sh" --remote "gdrive:/" --vault "${GUARD_HOME}/EmptyVault" --yes >/dev/null 2>&1 || inst_root_rc=$?
 assert_eq "2" "${inst_root_rc}" "install.sh refuses bare root remote 'gdrive:/' (exit 2)"
 
+# --- Test 18: Both-empty initial setup seeds Welcome.md so subsequent normal bisync succeeds ---
+EMPTY_HOME="${TMP_ROOT}/empty_home"
+EMPTY_CACHE="${TMP_ROOT}/empty_cache"
+EMPTY_REMOTE="${TMP_ROOT}/empty_remote/Vault"
+EMPTY_LOCAL="${EMPTY_HOME}/FreshVault"
+EMPTY_MOCK="${TMP_ROOT}/empty_mock"
+mkdir -p "${EMPTY_REMOTE}" "${EMPTY_LOCAL}" "${EMPTY_CACHE}" "${EMPTY_MOCK}"
+cat > "${EMPTY_MOCK}/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "${EMPTY_MOCK}/systemctl"
+
+HOME="${EMPTY_HOME}" XDG_CACHE_HOME="${EMPTY_CACHE}" PATH="${EMPTY_MOCK}:${PATH}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote ":local:${EMPTY_REMOTE}" --vault "${EMPTY_LOCAL}" --resync --yes >/dev/null 2>&1
+
+if [[ -f "${EMPTY_LOCAL}/Welcome.md" && -f "${EMPTY_REMOTE}/Welcome.md" ]]; then
+    pass "Both-empty setup seeds Welcome.md and syncs it on initial --resync"
+else
+    fail "Both-empty setup did not seed/sync Welcome.md"
+fi
+
+# Verify subsequent normal sync (without --resync) works when user adds their first note!
+echo "# First real note" > "${EMPTY_LOCAL}/Note1.md"
+HOME="${EMPTY_HOME}" XDG_CACHE_HOME="${EMPTY_CACHE}" XDG_RUNTIME_DIR="${TMP_ROOT}/empty_rt" \
+    OBSIDIAN_SYNC_CONFIG="${EMPTY_HOME}/.config/obsidian-gdrive-sync/config.env" \
+    OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+    "${EMPTY_HOME}/.local/bin/obsidian-gdrive-sync" >/dev/null 2>&1
+
+if [[ -f "${EMPTY_REMOTE}/Note1.md" ]]; then
+    pass "Subsequent normal sync after both-empty setup syncs new notes cleanly (no Empty Path1 error)"
+else
+    fail "Subsequent normal sync after both-empty setup failed to sync Note1.md"
+fi
+
 echo "---"
 echo "Test summary: ${PASS} passed, ${FAIL} failed."
 (( FAIL == 0 ))

@@ -542,6 +542,19 @@ async function installDaemon(cfg, filterContent, withResync, resyncMode = "newer
   }
   if (withResync) {
     await stopDaemon();
+    if (countVaultUserFiles(cfg.VAULT_ROOT) === 0) {
+      const remoteCheck = await inspectRemoteFolder(cfg);
+      if (remoteCheck.state === "empty_or_missing" && remoteCheck.fileCount === 0) {
+        const welcomePath = path.join(cfg.VAULT_ROOT, "Welcome.md");
+        if (!fs.existsSync(welcomePath)) {
+          fs.writeFileSync(
+            welcomePath,
+            "# Welcome\n\nThis Obsidian vault is connected to Google Drive via `obsidian-gdrive-sync`.\n",
+            "utf8"
+          );
+        }
+      }
+    }
     const resyncRes = await runFile(
       "rclone",
       [
