@@ -183,7 +183,7 @@ export class SyncSettingTab extends PluginSettingTab {
 
     // Filter rules
     containerEl.createEl("h3", { text: "Filter Rules (filter.txt)" });
-    new Setting(containerEl)
+    const filterSetting = new Setting(containerEl)
       .setName("rclone --filter-from rules")
       .setDesc("Note: changing filter rules requires clicking 'Save & Re-sync' so rclone bisync updates its filter hash.")
       .addTextArea((area) => {
@@ -193,6 +193,7 @@ export class SyncSettingTab extends PluginSettingTab {
           this.filterChanged = true;
         });
       });
+    filterSetting.settingEl.addClass("ogds-setting-vertical");
 
     // Save buttons
     new Setting(containerEl)

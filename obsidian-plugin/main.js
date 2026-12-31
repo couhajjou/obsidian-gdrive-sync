@@ -668,13 +668,14 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       })
     );
     containerEl.createEl("h3", { text: "Filter Rules (filter.txt)" });
-    new import_obsidian2.Setting(containerEl).setName("rclone --filter-from rules").setDesc("Note: changing filter rules requires clicking 'Save & Re-sync' so rclone bisync updates its filter hash.").addTextArea((area) => {
+    const filterSetting = new import_obsidian2.Setting(containerEl).setName("rclone --filter-from rules").setDesc("Note: changing filter rules requires clicking 'Save & Re-sync' so rclone bisync updates its filter hash.").addTextArea((area) => {
       area.inputEl.addClass("ogds-filter-textarea");
       area.setValue(this.draftFilter).onChange((val) => {
         this.draftFilter = val;
         this.filterChanged = true;
       });
     });
+    filterSetting.settingEl.addClass("ogds-setting-vertical");
     new import_obsidian2.Setting(containerEl).addButton(
       (btn) => btn.setButtonText("Save & Restart Daemon").setCta().onClick(async () => {
         await this.saveAll(false);
