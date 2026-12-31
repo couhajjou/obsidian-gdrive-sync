@@ -174,6 +174,9 @@ function stripQuotes(val) {
   }
   return trimmed;
 }
+function configExists() {
+  return fs.existsSync(getPaths().configFile);
+}
 function readConfig(fallbackVaultRoot) {
   const { configFile } = getPaths();
   const defaults = getDefaultConfig();
@@ -316,6 +319,46 @@ function writeFilter(content, cfg) {
   const filterPath = cfg ? cfg.FILTER_FILE : readConfig().FILTER_FILE;
   atomicWrite(filterPath, `${trimmed}
 `, 420);
+}
+function hasBisyncListingForPair(cfg) {
+  const { bisyncCacheDir } = getPaths();
+  if (!fs.existsSync(bisyncCacheDir)) return false;
+  const active = cfg || readConfig();
+  const remoteSlug = active.REMOTE_ROOT.trim().replace(/[:/\\]+/g, "_").replace(/^_+|_+$/g, "");
+  const vaultSlug = active.VAULT_ROOT.trim().replace(/^\/+|\/+$/g, "").replace(/[:/\\]+/g, "_");
+  const expectedPrefix = `${remoteSlug}..${vaultSlug}.`;
+  try {
+    return fs.readdirSync(bisyncCacheDir).some((f) => f.startsWith(expectedPrefix) && f.endsWith(".lst"));
+  } catch {
+    return false;
+  }
+}
+function countVaultUserFiles(vaultRoot, maxScan = 500) {
+  if (!fs.existsSync(vaultRoot)) return 0;
+  let count = 0;
+  const stack = [vaultRoot];
+  while (stack.length > 0 && count < maxScan) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.name === ".obsidian" || ent.name === ".git" || ent.name === ".DS_Store" || ent.name === ".trash") {
+        continue;
+      }
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        stack.push(full);
+      } else if (ent.isFile()) {
+        count++;
+        if (count >= maxScan) break;
+      }
+    }
+  }
+  return count;
 }
 function hasBisyncListing() {
   const { bisyncCacheDir } = getPaths();
@@ -840,6 +883,13 @@ var SyncControlModal = class extends import_obsidian.Modal {
     const resyncBtn = actions.createEl("button", { text: "Re-sync (--resync)" });
     resyncBtn.disabled = this.busy;
     resyncBtn.addEventListener("click", () => {
+      const existing = countVaultUserFiles(cfg.VAULT_ROOT);
+      if (existing > 0 && !hasBisyncListingForPair(cfg)) {
+        const ok = window.confirm(
+          `Warning: '${cfg.VAULT_ROOT}' already has ${existing >= 500 ? "500+" : existing} file(s) and is not linked to '${cfg.REMOTE_ROOT}'. --resync will merge both sides and may overwrite matching filenames. Continue?`
+        );
+        if (!ok) return;
+      }
       void this.runAction("Running bisync --resync", runResync);
     });
     const settingsBtn = actions.createEl("button", { text: "Settings" });
@@ -950,6 +1000,13 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       text: "Installs and manages the native OS background sync daemon (systemd on Linux, launchd on macOS), editing ~/.config/obsidian-gdrive-sync/config.env and filter.txt directly.",
       cls: "setting-item-description"
     });
+    const currentVaultPath = this.getCurrentVaultBasePath();
+    if (configExists() && currentVaultPath && currentVaultPath.replace(/\/+$/, "") !== this.draft.VAULT_ROOT.replace(/\/+$/, "")) {
+      containerEl.createDiv({
+        cls: "ogds-warn-box",
+        text: `Heads up: The background sync daemon is currently linked to '${this.draft.VAULT_ROOT}', which is different from this open vault ('${currentVaultPath}'). Saving or resyncing here would retarget your global sync daemon.`
+      });
+    }
     this.setupContainer = containerEl.createDiv({ cls: "ogds-setup-card" });
     this.setupContainer.createEl("p", { text: "Checking prerequisites & daemon status\u2026", cls: "setting-item-description" });
     void this.renderSetupCard();
@@ -1021,9 +1078,27 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
       })
     ).addButton(
       (btn) => btn.setButtonText("Save & Re-sync (--resync)").onClick(async () => {
-        await this.saveAll(true);
+        await this.confirmResyncIfNeeded(async () => {
+          await this.saveAll(true);
+        });
       })
     );
+  }
+  async confirmResyncIfNeeded(action) {
+    const existingFiles = countVaultUserFiles(this.draft.VAULT_ROOT);
+    const alreadyLinked = hasBisyncListingForPair(this.draft);
+    if (existingFiles > 0 && !alreadyLinked) {
+      const countLabel = existingFiles >= 500 ? "500+" : String(existingFiles);
+      new ConfirmModal(
+        this.app,
+        "Warning: Non-Empty Unlinked Vault!",
+        `'${this.draft.VAULT_ROOT}' already contains ${countLabel} file(s) and has never been linked to '${this.draft.REMOTE_ROOT}'. Running --resync will MERGE local files up into Google Drive and pull remote files into this folder (overwriting matching filenames). Use an empty folder for a clean pull, or run Dry-Run Preview first.`,
+        "Merge & Re-sync Anyway",
+        action
+      ).open();
+      return;
+    }
+    await action();
   }
   async renderSetupCard() {
     if (!this.setupContainer) return;
@@ -1100,16 +1175,18 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
     });
     initResyncBtn.disabled = !prereqs.rcloneVersion || prereqs.remotes.length === 0;
     initResyncBtn.addEventListener("click", async () => {
-      const n = new import_obsidian2.Notice("Installing daemon & running bisync --resync\u2026", 0);
-      const res = await installDaemon(this.draft, this.draftFilter, true);
-      n.hide();
-      if (res.ok) {
-        new import_obsidian2.Notice(res.stdout || "Installed, synced, and started daemon.", 5e3);
-      } else {
-        new import_obsidian2.Notice(`Failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8e3);
-      }
-      await this.plugin.refreshStatus(true);
-      await this.renderSetupCard();
+      await this.confirmResyncIfNeeded(async () => {
+        const n = new import_obsidian2.Notice("Installing daemon & running bisync --resync\u2026", 0);
+        const res = await installDaemon(this.draft, this.draftFilter, true);
+        n.hide();
+        if (res.ok) {
+          new import_obsidian2.Notice(res.stdout || "Installed, synced, and started daemon.", 5e3);
+        } else {
+          new import_obsidian2.Notice(`Failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8e3);
+        }
+        await this.plugin.refreshStatus(true);
+        await this.renderSetupCard();
+      });
     });
     if (prereqs.installStatus !== "not_installed") {
       const syncNowBtn = actionsRow.createEl("button", {

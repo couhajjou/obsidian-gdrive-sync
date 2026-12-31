@@ -330,6 +330,49 @@ export function writeFilter(content: string, cfg?: SyncConfig): void {
   atomicWrite(filterPath, `${trimmed}\n`, 0o644);
 }
 
+export function hasBisyncListingForPair(cfg?: SyncConfig): boolean {
+  const { bisyncCacheDir } = getPaths();
+  if (!fs.existsSync(bisyncCacheDir)) return false;
+  const active = cfg || readConfig();
+  // rclone encodes "gdrive:Vault" -> "gdrive_Vault" and "/home/u/v" -> "home_u_v"
+  const remoteSlug = active.REMOTE_ROOT.trim().replace(/[:/\\]+/g, "_").replace(/^_+|_+$/g, "");
+  const vaultSlug = active.VAULT_ROOT.trim().replace(/^\/+|\/+$/g, "").replace(/[:/\\]+/g, "_");
+  const expectedPrefix = `${remoteSlug}..${vaultSlug}.`;
+  try {
+    return fs.readdirSync(bisyncCacheDir).some((f) => f.startsWith(expectedPrefix) && f.endsWith(".lst"));
+  } catch {
+    return false;
+  }
+}
+
+export function countVaultUserFiles(vaultRoot: string, maxScan = 500): number {
+  if (!fs.existsSync(vaultRoot)) return 0;
+  let count = 0;
+  const stack = [vaultRoot];
+  while (stack.length > 0 && count < maxScan) {
+    const dir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.name === ".obsidian" || ent.name === ".git" || ent.name === ".DS_Store" || ent.name === ".trash") {
+        continue;
+      }
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        stack.push(full);
+      } else if (ent.isFile()) {
+        count++;
+        if (count >= maxScan) break;
+      }
+    }
+  }
+  return count;
+}
+
 export function hasBisyncListing(): boolean {
   const { bisyncCacheDir } = getPaths();
   if (!fs.existsSync(bisyncCacheDir)) return false;

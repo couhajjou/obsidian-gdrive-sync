@@ -1,10 +1,12 @@
 import { App, Modal, Notice } from "obsidian";
 import {
   checkOnlineNow,
+  countVaultUserFiles,
   DaemonState,
   formatRelativeAge,
   getCurrentPollInterval,
   getDaemonState,
+  hasBisyncListingForPair,
   readConfig,
   readRecentLogs,
   readSyncStatus,
@@ -129,6 +131,13 @@ export class SyncControlModal extends Modal {
     const resyncBtn = actions.createEl("button", { text: "Re-sync (--resync)" });
     resyncBtn.disabled = this.busy;
     resyncBtn.addEventListener("click", () => {
+      const existing = countVaultUserFiles(cfg.VAULT_ROOT);
+      if (existing > 0 && !hasBisyncListingForPair(cfg)) {
+        const ok = window.confirm(
+          `Warning: '${cfg.VAULT_ROOT}' already has ${existing >= 500 ? "500+" : existing} file(s) and is not linked to '${cfg.REMOTE_ROOT}'. --resync will merge both sides and may overwrite matching filenames. Continue?`
+        );
+        if (!ok) return;
+      }
       void this.runAction("Running bisync --resync", runResync);
     });
 

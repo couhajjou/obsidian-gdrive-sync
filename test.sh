@@ -466,8 +466,11 @@ const repoDir = process.argv[4];
   assert.strictEqual(up.ok, true);
   assert.strictEqual(backend.getDaemonInstallStatus(), "up_to_date");
 
-  // 5. Create a vault note, run uninstallDaemon(), ensure vault & config.env survive
+  // 5. Create a vault note, verify non-empty unlinked vault detection, then uninstallDaemon()
   fs.writeFileSync(path.join(vaultDir, "note.md"), "# keep me\n");
+  assert.strictEqual(backend.countVaultUserFiles(vaultDir), 1);
+  assert.strictEqual(backend.hasBisyncListingForPair(cfg), false);
+
   const un = await backend.uninstallDaemon();
   assert.strictEqual(un.ok, true);
   assert.strictEqual(backend.getDaemonInstallStatus(), "not_installed");
@@ -482,6 +485,17 @@ const repoDir = process.argv[4];
 NODE
     pass "Plugin JS installDaemon/getDaemonInstallStatus/uninstallDaemon verified end-to-end (byte-for-byte parity)"
 fi
+
+# --- Test 16: CLI install.sh --resync blocks non-empty unlinked vault by default ---
+GUARD_HOME="${TMP_ROOT}/guard_home"
+mkdir -p "${GUARD_HOME}/ExistingMainVault/.obsidian"
+echo "# existing precious note" > "${GUARD_HOME}/ExistingMainVault/precious.md"
+touch "${GUARD_HOME}/ExistingMainVault/.obsidian/app.json"
+
+guard_rc=0
+HOME="${GUARD_HOME}" OBSIDIAN_SYNC_OS=Linux \
+    "${SCRIPT_DIR}/install.sh" --remote "gdrive:Vault" --vault "${GUARD_HOME}/ExistingMainVault" --resync --yes >/dev/null 2>&1 || guard_rc=$?
+assert_eq "2" "${guard_rc}" "install.sh --resync safely aborts (exit 2) on non-empty unlinked vault"
 
 echo "---"
 echo "Test summary: ${PASS} passed, ${FAIL} failed."

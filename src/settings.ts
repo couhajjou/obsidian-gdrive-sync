@@ -1,7 +1,10 @@
 import { App, FileSystemAdapter, Modal, Notice, PluginSettingTab, Setting } from "obsidian";
 import {
   checkPrerequisites,
+  configExists,
+  countVaultUserFiles,
   getDaemonState,
+  hasBisyncListingForPair,
   installDaemon,
   Prerequisites,
   readConfig,
@@ -110,6 +113,18 @@ export class SyncSettingTab extends PluginSettingTab {
       text: "Installs and manages the native OS background sync daemon (systemd on Linux, launchd on macOS), editing ~/.config/obsidian-gdrive-sync/config.env and filter.txt directly.",
       cls: "setting-item-description",
     });
+
+    const currentVaultPath = this.getCurrentVaultBasePath();
+    if (
+      configExists() &&
+      currentVaultPath &&
+      currentVaultPath.replace(/\/+$/, "") !== this.draft.VAULT_ROOT.replace(/\/+$/, "")
+    ) {
+      containerEl.createDiv({
+        cls: "ogds-warn-box",
+        text: `Heads up: The background sync daemon is currently linked to '${this.draft.VAULT_ROOT}', which is different from this open vault ('${currentVaultPath}'). Saving or resyncing here would retarget your global sync daemon.`,
+      });
+    }
 
     // Dynamic Setup & Daemon Lifecycle panel
     this.setupContainer = containerEl.createDiv({ cls: "ogds-setup-card" });
@@ -250,9 +265,30 @@ export class SyncSettingTab extends PluginSettingTab {
       )
       .addButton((btn) =>
         btn.setButtonText("Save & Re-sync (--resync)").onClick(async () => {
-          await this.saveAll(true);
+          await this.confirmResyncIfNeeded(async () => {
+            await this.saveAll(true);
+          });
         })
       );
+  }
+
+  private async confirmResyncIfNeeded(action: () => Promise<void>): Promise<void> {
+    const existingFiles = countVaultUserFiles(this.draft.VAULT_ROOT);
+    const alreadyLinked = hasBisyncListingForPair(this.draft);
+
+    if (existingFiles > 0 && !alreadyLinked) {
+      const countLabel = existingFiles >= 500 ? "500+" : String(existingFiles);
+      new ConfirmModal(
+        this.app,
+        "Warning: Non-Empty Unlinked Vault!",
+        `'${this.draft.VAULT_ROOT}' already contains ${countLabel} file(s) and has never been linked to '${this.draft.REMOTE_ROOT}'. Running --resync will MERGE local files up into Google Drive and pull remote files into this folder (overwriting matching filenames). Use an empty folder for a clean pull, or run Dry-Run Preview first.`,
+        "Merge & Re-sync Anyway",
+        action
+      ).open();
+      return;
+    }
+
+    await action();
   }
 
   private async renderSetupCard(): Promise<void> {
@@ -357,16 +393,18 @@ export class SyncSettingTab extends PluginSettingTab {
     });
     initResyncBtn.disabled = !prereqs.rcloneVersion || prereqs.remotes.length === 0;
     initResyncBtn.addEventListener("click", async () => {
-      const n = new Notice("Installing daemon & running bisync --resync…", 0);
-      const res = await installDaemon(this.draft, this.draftFilter, true);
-      n.hide();
-      if (res.ok) {
-        new Notice(res.stdout || "Installed, synced, and started daemon.", 5000);
-      } else {
-        new Notice(`Failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8000);
-      }
-      await this.plugin.refreshStatus(true);
-      await this.renderSetupCard();
+      await this.confirmResyncIfNeeded(async () => {
+        const n = new Notice("Installing daemon & running bisync --resync…", 0);
+        const res = await installDaemon(this.draft, this.draftFilter, true);
+        n.hide();
+        if (res.ok) {
+          new Notice(res.stdout || "Installed, synced, and started daemon.", 5000);
+        } else {
+          new Notice(`Failed: ${(res.stderr || res.stdout).slice(0, 200)}`, 8000);
+        }
+        await this.plugin.refreshStatus(true);
+        await this.renderSetupCard();
+      });
     });
 
     if (prereqs.installStatus !== "not_installed") {

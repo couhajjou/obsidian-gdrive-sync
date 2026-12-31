@@ -112,6 +112,17 @@
   word-break: break-word;
 }
 
+.ogds-warn-box {
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--color-yellow, #eab308);
+  background-color: rgba(234, 179, 8, 0.1);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  margin: 10px 0 14px 0;
+  word-break: break-word;
+}
+
 .ogds-conflicts {
   margin-bottom: 14px;
 }

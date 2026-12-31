@@ -19,6 +19,7 @@ DO_DRY_RUN=0
 OVERWRITE_FILTER=0
 NON_INTERACTIVE=0
 WITH_PLUGIN=0
+FORCE_NON_EMPTY=0
 
 while (( $# > 0 )); do
     case "$1" in
@@ -46,6 +47,10 @@ while (( $# > 0 )); do
             WITH_PLUGIN=1
             shift
             ;;
+        --force-non-empty)
+            FORCE_NON_EMPTY=1
+            shift
+            ;;
         -y|--yes)
             NON_INTERACTIVE=1
             shift
@@ -61,6 +66,7 @@ Options:
   --resync                 Run initial rclone bisync --resync and start the background daemon
   --overwrite-filter       Reset ~/.config/obsidian-gdrive-sync/filter.txt from filter.txt.example
   --with-plugin            Install/enable the Obsidian companion plugin in <VAULT>/.obsidian/plugins/
+  --force-non-empty        Allow initial --resync even if VAULT_ROOT already contains unlinked files
   -y, --yes                Non-interactive mode (accept defaults without prompting)
 EOF
             exit 0
@@ -197,19 +203,34 @@ if (( DO_DRY_RUN == 1 )); then
     exit 0
 fi
 
-if (( DO_RESYNC == 1 )); then
-    echo "Running initial rclone bisync --resync: ${REMOTE_ROOT} -> ${VAULT_ROOT}..."
-    rclone bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" \
-        --resync --fast-list \
-        --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" \
-        --conflict-resolve newer --conflict-loser num
-fi
-
 # Detect bisync cache dir (Linux vs macOS)
 if [[ "${OS_NAME}" == "Darwin" ]]; then
     BISYNC_CACHE_DIR="${HOME}/Library/Caches/rclone/bisync"
 else
     BISYNC_CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/rclone/bisync"
+fi
+
+has_pair_listing() {
+    local r_slug v_slug
+    r_slug="$(printf '%s' "${REMOTE_ROOT}" | sed -E 's|[:/\\]+|_|g; s|^_+||; s|_+$||')"
+    v_slug="$(printf '%s' "${VAULT_ROOT}" | sed -E 's|^/+||; s|/+$||; s|[:/\\]+|_|g')"
+    ls "${BISYNC_CACHE_DIR}/${r_slug}..${v_slug}."*.lst >/dev/null 2>&1
+}
+
+if (( DO_RESYNC == 1 )); then
+    existing_count="$(find "${VAULT_ROOT}" \( -path "${VAULT_ROOT}/.obsidian" -o -path "${VAULT_ROOT}/.git" -o -name ".DS_Store" \) -prune -o -type f -print 2>/dev/null | wc -l | tr -d ' ')"
+    if (( existing_count > 0 && FORCE_NON_EMPTY == 0 )) && ! has_pair_listing; then
+        echo "SAFETY ABORT: '${VAULT_ROOT}' already contains ${existing_count} file(s) and has never been linked to '${REMOTE_ROOT}'." >&2
+        echo "Running --resync on an existing unlinked vault merges both sides and may overwrite matching filenames." >&2
+        echo "Use an empty directory, run '--dry-run' first, or pass '--force-non-empty' if you really want to merge." >&2
+        exit 2
+    fi
+
+    echo "Running initial rclone bisync --resync: ${REMOTE_ROOT} -> ${VAULT_ROOT}..."
+    rclone bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" \
+        --resync --fast-list \
+        --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" \
+        --conflict-resolve newer --conflict-loser num
 fi
 
 has_bisync_listing() {
