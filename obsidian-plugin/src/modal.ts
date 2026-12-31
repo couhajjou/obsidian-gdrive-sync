@@ -13,6 +13,7 @@ import {
   stopDaemon,
   triggerManualSync,
 } from "./backend";
+import { createDriveIconEl } from "./icons";
 import type ObsidianGDriveSyncPlugin from "./main";
 
 export class SyncControlModal extends Modal {
@@ -68,8 +69,9 @@ export class SyncControlModal extends Modal {
     header.createEl("h2", { text: "Google Drive Sync" });
 
     const badge = header.createDiv({ cls: "ogds-badge" });
-    const dotClass = this.computeDotClass(daemon, status.lastStatus, status.conflicts.length);
-    badge.createSpan({ cls: `ogds-dot ${dotClass}` });
+    const stateClass = this.computeStateClass(daemon, status.lastStatus, status.conflicts.length);
+    const badgeIcon = createDriveIconEl(badge, 14);
+    badgeIcon.classList.add(stateClass);
     badge.createSpan({ text: this.computeBadgeLabel(daemon, status.lastStatus, status.conflicts.length) });
 
     // Metadata grid
@@ -157,11 +159,11 @@ export class SyncControlModal extends Modal {
     logsBox.createEl("pre", { cls: "ogds-log-box", text: logs });
   }
 
-  private computeDotClass(daemon: DaemonState, lastStatus: string, conflicts: number): string {
-    if (lastStatus.startsWith("error") || lastStatus === "preflight_error") return "ogds-dot-error";
-    if (daemon === "stopped") return "ogds-dot-stopped";
-    if (lastStatus === "offline" || conflicts > 0) return "ogds-dot-warn";
-    return "ogds-dot-ok";
+  private computeStateClass(daemon: DaemonState, lastStatus: string, conflicts: number): string {
+    if (lastStatus.startsWith("error") || lastStatus === "preflight_error") return "ogds-state-error";
+    if (daemon === "stopped") return "ogds-state-stopped";
+    if (lastStatus === "offline" || conflicts > 0) return "ogds-state-warn";
+    return "ogds-state-ok";
   }
 
   private computeBadgeLabel(daemon: DaemonState, lastStatus: string, conflicts: number): string {

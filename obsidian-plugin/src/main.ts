@@ -1,4 +1,4 @@
-import { Notice, Plugin } from "obsidian";
+import { addIcon, Notice, Plugin } from "obsidian";
 import {
   DaemonState,
   formatRelativeAge,
@@ -10,32 +10,50 @@ import {
   stopDaemon,
   triggerManualSync,
 } from "./backend";
+import { createDriveIconEl, GDRIVE_ICON_INNER_SVG, StatusVisualState } from "./icons";
 import { SyncControlModal } from "./modal";
 import { SyncSettingTab } from "./settings";
 
+const RIBBON_ICON_ID = "ogds-gdrive-logo";
+const STATE_CLASSES = [
+  "ogds-state-ok",
+  "ogds-state-syncing",
+  "ogds-state-warn",
+  "ogds-state-error",
+  "ogds-state-stopped",
+];
+
 export default class ObsidianGDriveSyncPlugin extends Plugin {
   private statusBarEl: HTMLElement | null = null;
-  private dotEl: HTMLElement | null = null;
+  private statusIconEl: SVGSVGElement | null = null;
   private textEl: HTMLElement | null = null;
+  private ribbonIconEl: HTMLElement | null = null;
   private cachedDaemonState: DaemonState = "unknown";
   private lastDaemonCheckMs = 0;
   private isManualSyncing = false;
 
   async onload(): Promise<void> {
-    // Status bar pill
+    addIcon(RIBBON_ICON_ID, GDRIVE_ICON_INNER_SVG);
+
+    // Status bar pill with color-coded Google Drive logo
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("ogds-status-bar");
     this.statusBarEl.setAttr("aria-label", "Google Drive Sync — click for status & controls");
-    this.dotEl = this.statusBarEl.createSpan({ cls: "ogds-dot ogds-dot-stopped" });
-    this.textEl = this.statusBarEl.createSpan({ text: "Drive: …" });
+    this.statusIconEl = createDriveIconEl(this.statusBarEl, 14);
+    this.statusIconEl.classList.add("ogds-state-stopped");
+    this.textEl = this.statusBarEl.createSpan({ text: "…" });
     this.statusBarEl.addEventListener("click", () => {
       new SyncControlModal(this.app, this).open();
     });
 
-    // Ribbon icon (works even if user hides the status bar)
-    this.addRibbonIcon("refresh-cw", "Google Drive Sync: Status & Controls", () => {
-      new SyncControlModal(this.app, this).open();
-    });
+    // Ribbon Google Drive icon (also color-coded, works even if status bar is hidden)
+    this.ribbonIconEl = this.addRibbonIcon(
+      RIBBON_ICON_ID,
+      "Google Drive Sync: Status & Controls",
+      () => {
+        new SyncControlModal(this.app, this).open();
+      }
+    );
 
     // Commands
     this.addCommand({
@@ -115,8 +133,20 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
     }
   }
 
+  private applyVisualState(state: StatusVisualState): void {
+    const cls = `ogds-state-${state}`;
+    if (this.statusIconEl) {
+      for (const c of STATE_CLASSES) this.statusIconEl.classList.remove(c);
+      this.statusIconEl.classList.add(cls);
+    }
+    if (this.ribbonIconEl) {
+      for (const c of STATE_CLASSES) this.ribbonIconEl.removeClass(c);
+      this.ribbonIconEl.addClass(cls);
+    }
+  }
+
   async refreshStatus(forceDaemonCheck: boolean): Promise<void> {
-    if (!this.dotEl || !this.textEl || !this.statusBarEl) return;
+    if (!this.statusIconEl || !this.textEl || !this.statusBarEl) return;
 
     const nowMs = Date.now();
     if (forceDaemonCheck || nowMs - this.lastDaemonCheckMs >= 10000) {
@@ -127,46 +157,49 @@ export default class ObsidianGDriveSyncPlugin extends Plugin {
     const cfg = readConfig();
     const status = readSyncStatus(cfg.VAULT_ROOT);
 
-    let dot = "ogds-dot-ok";
-    let label = `Drive: ${formatRelativeAge(status.lastOkEpoch)}`;
-    let tooltip = `Synced ${formatRelativeAge(status.lastOkEpoch)} (${cfg.REMOTE_ROOT})`;
+    let visualState: StatusVisualState = "ok";
+    let label = formatRelativeAge(status.lastOkEpoch);
+    let tooltip = `Google Drive Sync — synced ${formatRelativeAge(status.lastOkEpoch)} (${cfg.REMOTE_ROOT})`;
 
     if (this.isManualSyncing) {
-      dot = "ogds-dot-syncing";
-      label = "Drive: Syncing…";
+      visualState = "syncing";
+      label = "Syncing…";
       tooltip = `Syncing ${cfg.REMOTE_ROOT}…`;
     } else if (status.lastStatus === "error:oauth") {
-      dot = "ogds-dot-error";
-      label = "Drive: OAuth expired";
+      visualState = "error";
+      label = "OAuth expired";
       tooltip = status.lastErrorSummary || "OAuth token expired — click for details";
     } else if (status.lastStatus === "error:resync") {
-      dot = "ogds-dot-error";
-      label = "Drive: Needs resync";
+      visualState = "error";
+      label = "Needs resync";
       tooltip = status.lastErrorSummary || "Bisync needs --resync — click for details";
     } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
-      dot = "ogds-dot-error";
-      label = "Drive: Sync error";
+      visualState = "error";
+      label = "Sync error";
       tooltip = status.lastErrorSummary || "Sync error — click for details";
     } else if (this.cachedDaemonState === "stopped") {
-      dot = "ogds-dot-stopped";
-      label = "Drive: Paused";
-      tooltip = "Background sync daemon is paused — click to start";
+      visualState = "stopped";
+      label = "Paused";
+      tooltip = "Google Drive sync daemon is paused — click to resume";
     } else if (status.lastStatus === "offline") {
-      dot = "ogds-dot-warn";
-      label = "Drive: Offline";
+      visualState = "warn";
+      label = "Offline";
       tooltip = `Offline (last synced ${formatRelativeAge(status.lastOkEpoch)})`;
     } else if (status.conflicts.length > 0) {
-      dot = "ogds-dot-warn";
-      label = `Drive: ${status.conflicts.length} conflict${status.conflicts.length === 1 ? "" : "s"}`;
+      visualState = "warn";
+      label = `${status.conflicts.length} conflict${status.conflicts.length === 1 ? "" : "s"}`;
       tooltip = `Conflicts: ${status.conflicts.join(", ")}`;
     } else if (!status.stateFileExists) {
-      dot = "ogds-dot-warn";
-      label = "Drive: Waiting";
+      visualState = "warn";
+      label = "Waiting";
       tooltip = "Waiting for first sync status from daemon";
     }
 
-    this.dotEl.className = `ogds-dot ${dot}`;
+    this.applyVisualState(visualState);
     this.textEl.setText(label);
     this.statusBarEl.setAttr("aria-label", tooltip);
+    if (this.ribbonIconEl) {
+      this.ribbonIconEl.setAttr("aria-label", tooltip);
+    }
   }
 }

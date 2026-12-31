@@ -435,6 +435,41 @@ function formatRelativeAge(epochSeconds) {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+// src/icons.ts
+var GDRIVE_ICON_INNER_SVG = [
+  '<path d="M9 4h6l6 10.5-3 5H6l-3-5L9 4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M9 4l6 10.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M9 14.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<path d="M12 9.25L6 19.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+].join("");
+function createDriveIconEl(container, size = 14) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("ogds-drive-icon");
+  const paths = [
+    "M9 4h6l6 10.5-3 5H6l-3-5L9 4z",
+    "M9 4l6 10.5",
+    "M9 14.5h12",
+    "M12 9.25L6 19.5"
+  ];
+  for (const d of paths) {
+    const p = document.createElementNS(svgNS, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("fill", "none");
+    p.setAttribute("stroke", "currentColor");
+    p.setAttribute("stroke-width", "1.9");
+    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(p);
+  }
+  container.appendChild(svg);
+  return svg;
+}
+
 // src/modal.ts
 var import_obsidian = require("obsidian");
 var SyncControlModal = class extends import_obsidian.Modal {
@@ -481,8 +516,9 @@ var SyncControlModal = class extends import_obsidian.Modal {
     const header = contentEl.createDiv({ cls: "ogds-modal-header" });
     header.createEl("h2", { text: "Google Drive Sync" });
     const badge = header.createDiv({ cls: "ogds-badge" });
-    const dotClass = this.computeDotClass(daemon, status.lastStatus, status.conflicts.length);
-    badge.createSpan({ cls: `ogds-dot ${dotClass}` });
+    const stateClass = this.computeStateClass(daemon, status.lastStatus, status.conflicts.length);
+    const badgeIcon = createDriveIconEl(badge, 14);
+    badgeIcon.classList.add(stateClass);
     badge.createSpan({ text: this.computeBadgeLabel(daemon, status.lastStatus, status.conflicts.length) });
     const grid = contentEl.createDiv({ cls: "ogds-grid" });
     const addRow = (k, v) => {
@@ -553,11 +589,11 @@ var SyncControlModal = class extends import_obsidian.Modal {
     logsBox.createEl("h4", { text: "Recent Daemon Logs" });
     logsBox.createEl("pre", { cls: "ogds-log-box", text: logs });
   }
-  computeDotClass(daemon, lastStatus, conflicts) {
-    if (lastStatus.startsWith("error") || lastStatus === "preflight_error") return "ogds-dot-error";
-    if (daemon === "stopped") return "ogds-dot-stopped";
-    if (lastStatus === "offline" || conflicts > 0) return "ogds-dot-warn";
-    return "ogds-dot-ok";
+  computeStateClass(daemon, lastStatus, conflicts) {
+    if (lastStatus.startsWith("error") || lastStatus === "preflight_error") return "ogds-state-error";
+    if (daemon === "stopped") return "ogds-state-stopped";
+    if (lastStatus === "offline" || conflicts > 0) return "ogds-state-warn";
+    return "ogds-state-ok";
   }
   computeBadgeLabel(daemon, lastStatus, conflicts) {
     if (lastStatus === "error:oauth") return "OAuth Expired";
@@ -726,28 +762,43 @@ var SyncSettingTab = class extends import_obsidian2.PluginSettingTab {
 };
 
 // src/main.ts
+var RIBBON_ICON_ID = "ogds-gdrive-logo";
+var STATE_CLASSES = [
+  "ogds-state-ok",
+  "ogds-state-syncing",
+  "ogds-state-warn",
+  "ogds-state-error",
+  "ogds-state-stopped"
+];
 var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
   constructor() {
     super(...arguments);
     this.statusBarEl = null;
-    this.dotEl = null;
+    this.statusIconEl = null;
     this.textEl = null;
+    this.ribbonIconEl = null;
     this.cachedDaemonState = "unknown";
     this.lastDaemonCheckMs = 0;
     this.isManualSyncing = false;
   }
   async onload() {
+    (0, import_obsidian3.addIcon)(RIBBON_ICON_ID, GDRIVE_ICON_INNER_SVG);
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass("ogds-status-bar");
     this.statusBarEl.setAttr("aria-label", "Google Drive Sync \u2014 click for status & controls");
-    this.dotEl = this.statusBarEl.createSpan({ cls: "ogds-dot ogds-dot-stopped" });
-    this.textEl = this.statusBarEl.createSpan({ text: "Drive: \u2026" });
+    this.statusIconEl = createDriveIconEl(this.statusBarEl, 14);
+    this.statusIconEl.classList.add("ogds-state-stopped");
+    this.textEl = this.statusBarEl.createSpan({ text: "\u2026" });
     this.statusBarEl.addEventListener("click", () => {
       new SyncControlModal(this.app, this).open();
     });
-    this.addRibbonIcon("refresh-cw", "Google Drive Sync: Status & Controls", () => {
-      new SyncControlModal(this.app, this).open();
-    });
+    this.ribbonIconEl = this.addRibbonIcon(
+      RIBBON_ICON_ID,
+      "Google Drive Sync: Status & Controls",
+      () => {
+        new SyncControlModal(this.app, this).open();
+      }
+    );
     this.addCommand({
       id: "open-status-modal",
       name: "Show status & controls",
@@ -812,8 +863,19 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
       await this.refreshStatus(true);
     }
   }
+  applyVisualState(state) {
+    const cls = `ogds-state-${state}`;
+    if (this.statusIconEl) {
+      for (const c of STATE_CLASSES) this.statusIconEl.classList.remove(c);
+      this.statusIconEl.classList.add(cls);
+    }
+    if (this.ribbonIconEl) {
+      for (const c of STATE_CLASSES) this.ribbonIconEl.removeClass(c);
+      this.ribbonIconEl.addClass(cls);
+    }
+  }
   async refreshStatus(forceDaemonCheck) {
-    if (!this.dotEl || !this.textEl || !this.statusBarEl) return;
+    if (!this.statusIconEl || !this.textEl || !this.statusBarEl) return;
     const nowMs = Date.now();
     if (forceDaemonCheck || nowMs - this.lastDaemonCheckMs >= 1e4) {
       this.lastDaemonCheckMs = nowMs;
@@ -821,44 +883,47 @@ var ObsidianGDriveSyncPlugin = class extends import_obsidian3.Plugin {
     }
     const cfg = readConfig();
     const status = readSyncStatus(cfg.VAULT_ROOT);
-    let dot = "ogds-dot-ok";
-    let label = `Drive: ${formatRelativeAge(status.lastOkEpoch)}`;
-    let tooltip = `Synced ${formatRelativeAge(status.lastOkEpoch)} (${cfg.REMOTE_ROOT})`;
+    let visualState = "ok";
+    let label = formatRelativeAge(status.lastOkEpoch);
+    let tooltip = `Google Drive Sync \u2014 synced ${formatRelativeAge(status.lastOkEpoch)} (${cfg.REMOTE_ROOT})`;
     if (this.isManualSyncing) {
-      dot = "ogds-dot-syncing";
-      label = "Drive: Syncing\u2026";
+      visualState = "syncing";
+      label = "Syncing\u2026";
       tooltip = `Syncing ${cfg.REMOTE_ROOT}\u2026`;
     } else if (status.lastStatus === "error:oauth") {
-      dot = "ogds-dot-error";
-      label = "Drive: OAuth expired";
+      visualState = "error";
+      label = "OAuth expired";
       tooltip = status.lastErrorSummary || "OAuth token expired \u2014 click for details";
     } else if (status.lastStatus === "error:resync") {
-      dot = "ogds-dot-error";
-      label = "Drive: Needs resync";
+      visualState = "error";
+      label = "Needs resync";
       tooltip = status.lastErrorSummary || "Bisync needs --resync \u2014 click for details";
     } else if (status.lastStatus.startsWith("error") || status.lastStatus === "preflight_error") {
-      dot = "ogds-dot-error";
-      label = "Drive: Sync error";
+      visualState = "error";
+      label = "Sync error";
       tooltip = status.lastErrorSummary || "Sync error \u2014 click for details";
     } else if (this.cachedDaemonState === "stopped") {
-      dot = "ogds-dot-stopped";
-      label = "Drive: Paused";
-      tooltip = "Background sync daemon is paused \u2014 click to start";
+      visualState = "stopped";
+      label = "Paused";
+      tooltip = "Google Drive sync daemon is paused \u2014 click to resume";
     } else if (status.lastStatus === "offline") {
-      dot = "ogds-dot-warn";
-      label = "Drive: Offline";
+      visualState = "warn";
+      label = "Offline";
       tooltip = `Offline (last synced ${formatRelativeAge(status.lastOkEpoch)})`;
     } else if (status.conflicts.length > 0) {
-      dot = "ogds-dot-warn";
-      label = `Drive: ${status.conflicts.length} conflict${status.conflicts.length === 1 ? "" : "s"}`;
+      visualState = "warn";
+      label = `${status.conflicts.length} conflict${status.conflicts.length === 1 ? "" : "s"}`;
       tooltip = `Conflicts: ${status.conflicts.join(", ")}`;
     } else if (!status.stateFileExists) {
-      dot = "ogds-dot-warn";
-      label = "Drive: Waiting";
+      visualState = "warn";
+      label = "Waiting";
       tooltip = "Waiting for first sync status from daemon";
     }
-    this.dotEl.className = `ogds-dot ${dot}`;
+    this.applyVisualState(visualState);
     this.textEl.setText(label);
     this.statusBarEl.setAttr("aria-label", tooltip);
+    if (this.ribbonIconEl) {
+      this.ribbonIconEl.setAttr("aria-label", tooltip);
+    }
   }
 };

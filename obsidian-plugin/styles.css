@@ -5,41 +5,47 @@
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 4px;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, color 150ms ease;
 }
 
 .ogds-status-bar:hover {
   background-color: var(--background-modifier-hover);
 }
 
-.ogds-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+.ogds-drive-icon {
   display: inline-block;
   flex-shrink: 0;
+  vertical-align: middle;
+  transition: color 180ms ease, opacity 180ms ease;
 }
 
-.ogds-dot-ok {
-  background-color: var(--color-green, #22c55e);
+.ogds-state-ok {
+  color: var(--color-green, #22c55e);
 }
 
-.ogds-dot-syncing {
-  background-color: var(--color-blue, #3b82f6);
+.ogds-state-syncing {
+  color: var(--color-blue, #3b82f6);
+  animation: ogds-pulse 1.2s ease-in-out infinite;
 }
 
-.ogds-dot-warn {
-  background-color: var(--color-yellow, #eab308);
+.ogds-state-warn {
+  color: var(--color-yellow, #eab308);
 }
 
-.ogds-dot-error {
-  background-color: var(--color-red, #ef4444);
+.ogds-state-error {
+  color: var(--color-red, #ef4444);
 }
 
-.ogds-dot-stopped {
-  background-color: var(--text-faint, #888);
+.ogds-state-stopped {
+  color: var(--text-faint, #888);
+  opacity: 0.75;
+}
+
+@keyframes ogds-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
 }
 
 .ogds-modal-header {

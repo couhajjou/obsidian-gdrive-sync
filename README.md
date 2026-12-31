@@ -86,11 +86,11 @@ Then open `~/Documents/Obsidian/DriveVault` in Obsidian. Keep `.obsidian/` local
 
 Passing `--with-plugin` installs a lightweight desktop-only companion plugin into `<VAULT>/.obsidian/plugins/obsidian-gdrive-sync/` (pre-built—no Node.js required on the target machine):
 
-- **Status bar & ribbon indicator:** Shows live daemon health (`Drive: 4s ago`, `Syncing…`, `Offline`, `Paused`, `OAuth expired`, or conflict count) by reading `status.env` locally with zero Drive API calls.
-- **Control Modal** *(click status bar, ribbon icon, or Command Palette → `Google Drive Sync: Show status & controls`)*: Trigger **Sync Now**, **Pause / Start / Restart Daemon**, **Re-sync (`--resync`)**, click to open any `*.conflict1` file directly in Obsidian, and inspect recent daemon logs.
-- **Settings Tab** *(Settings → Google Drive Sync)*: Edit `config.env` (remote, vault path, max size, adaptive poll intervals, debounce, timeouts) and `filter.txt` directly inside Obsidian, then click **Save & Restart Daemon** (or **Save & Re-sync** after filter edits).
+- **Color-coded Google Drive icon (status bar & ribbon):** Changes color live (**green** healthy, **blue** syncing, **yellow** offline/conflicts, **grey** paused, **red** error/OAuth expired) by reading local `status.env` with zero Drive API calls.
+- **Control Modal** *(click the Drive icon or Command Palette → `Google Drive Sync: Show status & controls`)*: Trigger **Sync Now**, **Pause / Start / Restart Daemon**, **Re-sync (`--resync`)**, click to open any `*.conflict1` file directly in Obsidian, and inspect recent daemon logs.
+- **Settings Tab** *(Settings → Google Drive Sync)*: Edit `config.env` and `filter.txt` directly inside Obsidian, then click **Save & Restart Daemon** (or **Save & Re-sync** after filter edits).
 
-*(Developers modifying `obsidian-plugin/src/` can rebuild `main.js` with `cd obsidian-plugin && npm install && npm run build`.)*
+See [obsidian-plugin/README.md](obsidian-plugin/README.md) for the full icon legend, command list, manual installation steps, troubleshooting, and developer build guide.
 
 ### Upgrading later
 Re-running `./install.sh` safely upgrades the installed scripts and service templates **without** overwriting your `~/.config/obsidian-gdrive-sync/config.env` or `filter.txt`.
