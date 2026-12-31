@@ -1,0 +1,10 @@
+[Unit]
+Description=Two-way rclone bisync for Obsidian Google Drive vault (on-demand run)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/obsidian-gdrive-sync
+Nice=10
+IOSchedulingClass=idle

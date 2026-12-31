@@ -1,0 +1,342 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Offline automated test suite for obsidian-gdrive-sync (Linux + macOS portability).
+# Runs in an isolated temp directory — zero network calls, zero mutation of real vaults.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "${TMP_ROOT}"' EXIT
+
+PASS=0
+FAIL=0
+
+pass() { printf '[PASS] %s\n' "$*"; PASS=$((PASS + 1)); }
+fail() { printf '[FAIL] %s\n' "$*" >&2; FAIL=$((FAIL + 1)); }
+
+assert_eq() {
+    local expected="$1"
+    local actual="$2"
+    local msg="$3"
+    if [[ "${expected}" == "${actual}" ]]; then
+        pass "${msg}"
+    else
+        fail "${msg} (expected='${expected}', actual='${actual}')"
+    fi
+}
+
+# --- Test 1: Bash syntax valid on all scripts ---
+syntax_ok=1
+for f in "${SCRIPT_DIR}"/*.sh "${SCRIPT_DIR}"/bin/*; do
+    if ! bash -n "${f}"; then
+        fail "Syntax error in ${f}"
+        syntax_ok=0
+    fi
+done
+if (( syntax_ok == 1 )); then
+    pass "Bash syntax valid for all scripts"
+fi
+
+# --- Test 2: Bash 3.2 (macOS) portability static check ---
+if grep -rnE '^\s*coproc\b|\$\{[A-Za-z0-9_]+,,\}|declare -A' "${SCRIPT_DIR}/bin" "${SCRIPT_DIR}/install.sh" "${SCRIPT_DIR}/uninstall.sh" "${SCRIPT_DIR}/doctor.sh" >/dev/null 2>&1; then
+    fail "Bash 4+ only syntax found (breaks macOS /bin/bash 3.2)"
+else
+    pass "Scripts are macOS bash 3.2 compatible (no coproc, \${var,,}, or declare -A)"
+fi
+
+# --- Test 3: Zero secrets or personal hardcoded references ---
+if grep -rnE 'GOCSPX-[A-Za-z0-9_-]{10,}|"(refresh|access)_token"[[:space:]]*:|ICM_Second_Brain|ERP_Vault|_Our Drive|couhajjou@gmail\.com' \
+    "${SCRIPT_DIR}/bin" "${SCRIPT_DIR}/templates" "${SCRIPT_DIR}/install.sh" "${SCRIPT_DIR}/uninstall.sh" "${SCRIPT_DIR}/doctor.sh" "${SCRIPT_DIR}/config.env.example" "${SCRIPT_DIR}/filter.txt.example" >/dev/null 2>&1; then
+    fail "Personal data or secret pattern found in shareable repo files"
+else
+    pass "Zero secrets or personal hardcoded paths in shareable repo"
+fi
+
+# --- Test 4: Filter allowlist/denylist + 20M max-size with real rclone ---
+FILTER_TREE="${TMP_ROOT}/filter_tree"
+mkdir -p "${FILTER_TREE}/.obsidian" "${FILTER_TREE}/.git" \
+         "${FILTER_TREE}/notes/recordings" "${FILTER_TREE}/notes/_TO_TRASH" "${FILTER_TREE}/notes/sub"
+
+touch "${FILTER_TREE}/notes/doc.md" \
+      "${FILTER_TREE}/notes/sub/nested.md" \
+      "${FILTER_TREE}/notes/report.pdf" \
+      "${FILTER_TREE}/notes/events.jsonl" \
+      "${FILTER_TREE}/notes/cfg.yaml" \
+      "${FILTER_TREE}/notes/cfg2.yml" \
+      "${FILTER_TREE}/notes/data.json" \
+      "${FILTER_TREE}/.obsidian/app.json" \
+      "${FILTER_TREE}/.obsidian/workspace.json" \
+      "${FILTER_TREE}/.git/config" \
+      "${FILTER_TREE}/.git/note.md" \
+      "${FILTER_TREE}/notes/recordings/call.md" \
+      "${FILTER_TREE}/notes/_TO_TRASH/old.md" \
+      "${FILTER_TREE}/notes/video.mp4" \
+      "${FILTER_TREE}/notes/photo.png" \
+      "${FILTER_TREE}/notes/archive.zip"
+
+truncate -s 21M "${FILTER_TREE}/notes/huge.pdf"
+
+matched="$(rclone lsf -R --files-only --filter-from "${SCRIPT_DIR}/filter.txt.example" --max-size 20M "${FILTER_TREE}" | LC_ALL=C sort)"
+expected=$'notes/cfg.yaml\nnotes/cfg2.yml\nnotes/data.json\nnotes/doc.md\nnotes/events.jsonl\nnotes/report.pdf\nnotes/sub/nested.md'
+assert_eq "${expected}" "${matched}" "filter.txt.example + --max-size 20M matches ONLY allowed small files"
+
+# --- Isolated sync harness ---
+VAULT="${TMP_ROOT}/vault"
+STATE="${TMP_ROOT}/state"
+MOCK_BIN="${TMP_ROOT}/bin"
+NOTIFY_LOG="${TMP_ROOT}/notify.log"
+RCLONE_CALLS="${TMP_ROOT}/rclone.calls"
+TEST_CFG="${TMP_ROOT}/config.env"
+mkdir -p "${VAULT}/notes" "${VAULT}/.obsidian" "${STATE}" "${MOCK_BIN}"
+
+cat > "${TEST_CFG}" <<EOF
+REMOTE_ROOT="testdrive:MyVault"
+VAULT_ROOT="${VAULT}"
+FILTER_FILE="${SCRIPT_DIR}/filter.txt.example"
+MAX_SIZE="20M"
+POLL_AC_OBSIDIAN=10
+POLL_BAT_OBSIDIAN=20
+POLL_BACKGROUND=60
+DEBOUNCE_SECONDS=1
+MAX_DEBOUNCE_SECONDS=5
+BISYNC_TIMEOUT="30s"
+TRANSIENT_ALERT_THRESHOLD=3
+EOF
+
+cat > "${MOCK_BIN}/notify-send" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${NOTIFY_LOG}"
+EOF
+chmod +x "${MOCK_BIN}/notify-send"
+
+cat > "${MOCK_BIN}/rclone-ok" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${RCLONE_CALLS}"
+exit 0
+EOF
+chmod +x "${MOCK_BIN}/rclone-ok"
+
+# --- Test 5: Config file respected (passes REMOTE_ROOT from config.env) ---
+: > "${RCLONE_CALLS}"
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-ok" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1
+if grep -q "bisync testdrive:MyVault ${VAULT}" "${RCLONE_CALLS}"; then
+    pass "sync script loads REMOTE_ROOT & VAULT_ROOT from config.env"
+else
+    fail "sync script did not use config.env values: $(cat "${RCLONE_CALLS}")"
+fi
+
+# --- Test 6: Preflight guard aborts if filter missing & deduplicates alert ---
+rm -rf "${STATE:?}"/*
+: > "${NOTIFY_LOG}"
+rc=0
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_FILTER="${TMP_ROOT}/missing-filter.txt" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 || rc=$?
+assert_eq "2" "${rc}" "Preflight aborts with exit 2 when filter file is missing"
+
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_FILTER="${TMP_ROOT}/missing-filter.txt" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 || true
+assert_eq "1" "$(wc -l < "${NOTIFY_LOG}")" "Preflight alert deduplicated across repeat failures"
+
+# --- Test 7: OAuth expiry alert + deduplication + recovery ---
+rm -rf "${STATE:?}"/*
+: > "${NOTIFY_LOG}"
+cat > "${MOCK_BIN}/rclone-oauth-fail" <<'EOF'
+#!/usr/bin/env bash
+echo 'CRITICAL: oauth2: "invalid_grant" "Token has been expired or revoked."' >&2
+exit 1
+EOF
+chmod +x "${MOCK_BIN}/rclone-oauth-fail"
+
+for _ in 1 2; do
+    OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+    OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+    OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-oauth-fail" \
+    OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+    OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+    "${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 || true
+done
+assert_eq "1" "$(wc -l < "${NOTIFY_LOG}")" "OAuth expiry sends 1 deduplicated alert"
+if grep -q "rclone config reconnect testdrive:" "${NOTIFY_LOG}"; then
+    pass "OAuth alert dynamically names remote from config.env (testdrive:)"
+else
+    fail "OAuth alert missing dynamic remote name: $(cat "${NOTIFY_LOG}")"
+fi
+
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-ok" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1
+assert_eq "2" "$(wc -l < "${NOTIFY_LOG}")" "Recovery sends 1 recovery notification"
+
+# --- Test 8: Transient error threshold (3) ---
+rm -rf "${STATE:?}"/*
+: > "${NOTIFY_LOG}"
+cat > "${MOCK_BIN}/rclone-transient" <<'EOF'
+#!/usr/bin/env bash
+echo 'ERROR : TLS handshake timeout' >&2
+exit 1
+EOF
+chmod +x "${MOCK_BIN}/rclone-transient"
+
+for _ in 1 2; do
+    OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+    OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+    OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-transient" \
+    OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+    OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+    "${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 || true
+done
+assert_eq "0" "$(wc -l < "${NOTIFY_LOG}")" "Transient failures <3 stay quiet"
+
+for _ in 3 4; do
+    OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+    OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+    OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-transient" \
+    OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+    OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+    "${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 || true
+done
+assert_eq "1" "$(wc -l < "${NOTIFY_LOG}")" "Transient failures >=3 send 1 deduplicated alert"
+
+# --- Test 9: Conflict file detection ignores .obsidian ---
+rm -rf "${STATE:?}"/*
+: > "${NOTIFY_LOG}"
+touch "${VAULT}/notes/doc.md.conflict1" "${VAULT}/.obsidian/app.json.conflict1"
+for _ in 1 2; do
+    OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+    OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+    OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-ok" \
+    OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+    OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+    "${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1
+done
+assert_eq "1" "$(wc -l < "${NOTIFY_LOG}")" "Conflict notification sent once"
+if grep -q "notes/doc.md.conflict1" "${NOTIFY_LOG}" && ! grep -q ".obsidian" "${NOTIFY_LOG}"; then
+    pass "Conflict scanner reports notes/doc.md.conflict1 and ignores .obsidian/"
+else
+    fail "Conflict scanner output unexpected: $(cat "${NOTIFY_LOG}")"
+fi
+rm -f "${VAULT}/notes/doc.md.conflict1" "${VAULT}/.obsidian/app.json.conflict1"
+
+# --- Test 10: Concurrency lock prevents overlapping runs (flock AND mkdir fallback) ---
+rm -rf "${STATE:?}"/*
+: > "${RCLONE_CALLS}"
+cat > "${MOCK_BIN}/rclone-slow" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${RCLONE_CALLS}"
+sleep 1.0
+exit 0
+EOF
+chmod +x "${MOCK_BIN}/rclone-slow"
+
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-slow" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1 &
+p1=$!
+sleep 0.2
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_RCLONE_BIN="${MOCK_BIN}/rclone-slow" \
+OBSIDIAN_SYNC_NOTIFY_BIN="${MOCK_BIN}/notify-send" \
+OBSIDIAN_SYNC_SKIP_NET_CHECK=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-sync" >/dev/null 2>&1
+wait "${p1}"
+assert_eq "1" "$(wc -l < "${RCLONE_CALLS}")" "flock prevents overlapping runs"
+
+# --- Test 11: Adaptive poll intervals (Linux + Darwin) ---
+assert_eq "10" "$(OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" OBSIDIAN_SYNC_OS=Linux OBSIDIAN_SYNC_FORCE_OBSIDIAN=1 OBSIDIAN_SYNC_FORCE_AC=1 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" --print-interval)" "Adaptive poll Linux AC+Obsidian = 10s"
+assert_eq "20" "$(OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" OBSIDIAN_SYNC_OS=Linux OBSIDIAN_SYNC_FORCE_OBSIDIAN=1 OBSIDIAN_SYNC_FORCE_AC=0 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" --print-interval)" "Adaptive poll Linux Bat+Obsidian = 20s"
+assert_eq "60" "$(OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" OBSIDIAN_SYNC_OS=Darwin OBSIDIAN_SYNC_FORCE_OBSIDIAN=0 OBSIDIAN_SYNC_FORCE_AC=1 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" --print-interval)" "Adaptive poll macOS Bg = 60s"
+assert_eq "10" "$(OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" OBSIDIAN_SYNC_OS=Darwin OBSIDIAN_SYNC_FORCE_OBSIDIAN=1 OBSIDIAN_SYNC_FORCE_AC=1 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" --print-interval)" "Adaptive poll macOS AC+Obsidian = 10s"
+
+# --- Test 12: Live FIFO watcher ignores .png & .obsidian/workspace.json, triggers on .md ---
+WATCH_CALLS="${TMP_ROOT}/watch.calls"
+: > "${WATCH_CALLS}"
+cat > "${MOCK_BIN}/mock-sync" <<EOF
+#!/usr/bin/env bash
+date +%s >> "${WATCH_CALLS}"
+EOF
+chmod +x "${MOCK_BIN}/mock-sync"
+
+OBSIDIAN_SYNC_CONFIG="${TEST_CFG}" \
+OBSIDIAN_SYNC_STATE_DIR="${STATE}" \
+OBSIDIAN_SYNC_SCRIPT="${MOCK_BIN}/mock-sync" \
+OBSIDIAN_SYNC_DEBOUNCE=1 \
+OBSIDIAN_SYNC_POLL_AC_OBSIDIAN=30 \
+OBSIDIAN_SYNC_FORCE_OBSIDIAN=1 \
+OBSIDIAN_SYNC_FORCE_AC=1 \
+"${SCRIPT_DIR}/bin/obsidian-gdrive-watch" >/dev/null 2>&1 &
+wpid=$!
+sleep 1.5
+assert_eq "1" "$(wc -l < "${WATCH_CALLS}")" "Watcher runs 1 initial sync on startup"
+
+echo "ignore" > "${VAULT}/notes/ignored.png"
+echo '{"open":true}' > "${VAULT}/.obsidian/workspace.json"
+sleep 1.5
+assert_eq "1" "$(wc -l < "${WATCH_CALLS}")" "Watcher ignores .png and .obsidian/workspace.json"
+
+echo "# hello" > "${VAULT}/notes/live_test.md"
+sleep 2.0
+kill -TERM "${wpid}" 2>/dev/null || true
+wait "${wpid}" 2>/dev/null || true
+assert_eq "2" "$(wc -l < "${WATCH_CALLS}")" "Watcher triggers sync on tracked .md edit"
+
+# --- Test 13: Cross-platform install + uninstall round-trip (Linux & macOS) ---
+for target_os in Linux Darwin; do
+    FAKE_HOME="${TMP_ROOT}/home_${target_os}"
+    FAKE_RT="${TMP_ROOT}/rt_${target_os}"
+    mkdir -p "${FAKE_HOME}" "${FAKE_RT}"
+
+    HOME="${FAKE_HOME}" XDG_RUNTIME_DIR="${FAKE_RT}" OBSIDIAN_SYNC_OS="${target_os}" \
+        "${SCRIPT_DIR}/install.sh" --remote "gdrive:TestVault" --vault "${FAKE_HOME}/ObsVault" --yes >/dev/null 2>&1
+
+    if [[ "${target_os}" == "Darwin" ]]; then
+        plist="${FAKE_HOME}/Library/LaunchAgents/com.obsidian-gdrive-sync.watch.plist"
+        if [[ -f "${plist}" ]] && grep -q "${FAKE_HOME}/.local/bin/obsidian-gdrive-watch" "${plist}" && ! grep -q "__HOME__" "${plist}"; then
+            pass "macOS install.sh renders LaunchAgent plist cleanly"
+        else
+            fail "macOS install.sh plist rendering failed"
+        fi
+    else
+        if [[ -f "${FAKE_HOME}/.config/systemd/user/obsidian-gdrive-sync-watch.service" && -x "${FAKE_HOME}/.local/bin/obsidian-gdrive-sync" ]]; then
+            pass "Linux install.sh installs systemd user units and binaries cleanly"
+        else
+            fail "Linux install.sh missing expected files"
+        fi
+    fi
+
+    touch "${FAKE_HOME}/ObsVault/keep_me.md"
+    HOME="${FAKE_HOME}" XDG_RUNTIME_DIR="${FAKE_RT}" OBSIDIAN_SYNC_OS="${target_os}" \
+        "${SCRIPT_DIR}/uninstall.sh" >/dev/null 2>&1
+
+    if [[ ! -e "${FAKE_HOME}/.local/bin/obsidian-gdrive-sync" && \
+          ! -e "${FAKE_HOME}/.local/bin/obsidian-gdrive-watch" && \
+          -f "${FAKE_HOME}/ObsVault/keep_me.md" && \
+          -f "${FAKE_HOME}/.config/obsidian-gdrive-sync/config.env" ]]; then
+        pass "${target_os} uninstall.sh cleans binaries/units while preserving vault and config.env"
+    else
+        fail "${target_os} uninstall.sh cleanup verification failed"
+    fi
+done
+
+echo "---"
+echo "Test summary: ${PASS} passed, ${FAIL} failed."
+(( FAIL == 0 ))

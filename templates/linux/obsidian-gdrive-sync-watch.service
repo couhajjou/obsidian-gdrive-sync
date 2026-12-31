@@ -1,0 +1,15 @@
+[Unit]
+Description=Adaptive two-way Google Drive sync daemon for Obsidian
+After=default.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/obsidian-gdrive-watch
+Restart=always
+RestartSec=5s
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

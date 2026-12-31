@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# obsidian-gdrive-sync — Resilient, filtered two-way Google Drive sync for Obsidian.
+# Compatible with Linux (Omarchy/Arch/Ubuntu/Fedora) and macOS (bash 3.2+).
+
+CONFIG_FILE="${OBSIDIAN_SYNC_CONFIG:-${HOME}/.config/obsidian-gdrive-sync/config.env}"
+
+# Defaults (overridden by config.env, then by explicit OBSIDIAN_SYNC_* env vars)
+REMOTE_ROOT="gdrive:Vault"
+VAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"
+FILTER_FILE="${HOME}/.config/obsidian-gdrive-sync/filter.txt"
+MAX_SIZE="20M"
+BISYNC_TIMEOUT="120s"
+TRANSIENT_ALERT_THRESHOLD=3
+
+if [[ -f "${CONFIG_FILE}" ]]; then
+    # shellcheck disable=SC1090
+    source "${CONFIG_FILE}"
+fi
+
+REMOTE_ROOT="${OBSIDIAN_SYNC_REMOTE:-${REMOTE_ROOT}}"
+VAULT_ROOT="${OBSIDIAN_SYNC_VAULT:-${VAULT_ROOT}}"
+FILTER_FILE="${OBSIDIAN_SYNC_FILTER:-${FILTER_FILE}}"
+MAX_SIZE="${OBSIDIAN_SYNC_MAX_SIZE:-${MAX_SIZE}}"
+BISYNC_TIMEOUT="${OBSIDIAN_SYNC_TIMEOUT:-${BISYNC_TIMEOUT}}"
+TRANSIENT_ALERT_THRESHOLD="${OBSIDIAN_SYNC_TRANSIENT_THRESHOLD:-${TRANSIENT_ALERT_THRESHOLD}}"
+
+RUNTIME_BASE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
+RUNTIME_BASE="${RUNTIME_BASE%/}"
+STATE_DIR="${OBSIDIAN_SYNC_STATE_DIR:-${RUNTIME_BASE}/obsidian-gdrive-sync-${UID}}"
+LOCK_FILE="${STATE_DIR}/sync.lock"
+LOCK_DIR="${STATE_DIR}/sync.lock.d"
+STATUS_FILE="${STATE_DIR}/status.env"
+CONFLICTS_SEEN_FILE="${STATE_DIR}/conflicts.seen"
+
+RCLONE_BIN="${OBSIDIAN_SYNC_RCLONE_BIN:-rclone}"
+NOTIFY_BIN="${OBSIDIAN_SYNC_NOTIFY_BIN:-}"
+QUIET_OK="${OBSIDIAN_SYNC_QUIET_OK:-0}"
+SKIP_NET_CHECK="${OBSIDIAN_SYNC_SKIP_NET_CHECK:-0}"
+OS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"
+
+mkdir -p "${STATE_DIR}"
+
+# --- Portable lock (flock on Linux; atomic mkdir fallback on macOS) ---
+USING_MKDIR_LOCK=0
+release_lock() {
+    if (( USING_MKDIR_LOCK == 1 )); then
+        rm -rf "${LOCK_DIR}" 2>/dev/null || true
+    fi
+}
+
+acquire_lock() {
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"${LOCK_FILE}"
+        flock -n 9
+        return $?
+    fi
+
+    if mkdir "${LOCK_DIR}" 2>/dev/null; then
+        printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+        USING_MKDIR_LOCK=1
+        trap release_lock EXIT INT TERM
+        return 0
+    fi
+
+    # Stale lock check if holder PID no longer exists
+    if [[ -f "${LOCK_DIR}/pid" ]]; then
+        local holder_pid
+        holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+        if [[ -n "${holder_pid}" ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then
+            rm -rf "${LOCK_DIR}" 2>/dev/null || true
+            if mkdir "${LOCK_DIR}" 2>/dev/null; then
+                printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+                USING_MKDIR_LOCK=1
+                trap release_lock EXIT INT TERM
+                return 0
+            fi
+        fi
+    fi
+    return 1
+}
+
+# --- State helpers ---
+LAST_STATUS="unknown"
+LAST_RUN_EPOCH=0
+LAST_OK_EPOCH=0
+FAIL_COUNT=0
+ALERTED_KIND=""
+LAST_ERROR_SUMMARY=""
+
+load_state() {
+    if [[ -f "${STATUS_FILE}" ]]; then
+        while IFS='=' read -r k v; do
+            case "${k}" in
+                LAST_STATUS) LAST_STATUS="${v}" ;;
+                LAST_RUN_EPOCH) LAST_RUN_EPOCH="${v}" ;;
+                LAST_OK_EPOCH) LAST_OK_EPOCH="${v}" ;;
+                FAIL_COUNT) FAIL_COUNT="${v}" ;;
+                ALERTED_KIND) ALERTED_KIND="${v}" ;;
+                LAST_ERROR_SUMMARY) LAST_ERROR_SUMMARY="${v}" ;;
+            esac
+        done < "${STATUS_FILE}"
+    fi
+}
+
+save_state() {
+    local tmp="${STATUS_FILE}.tmp.$$"
+    local clean_err
+    clean_err="$(printf '%s' "${LAST_ERROR_SUMMARY}" | tr '\r\n' '  ')"
+    {
+        printf 'LAST_STATUS=%s\n' "${LAST_STATUS}"
+        printf 'LAST_RUN_EPOCH=%s\n' "${LAST_RUN_EPOCH}"
+        printf 'LAST_OK_EPOCH=%s\n' "${LAST_OK_EPOCH}"
+        printf 'FAIL_COUNT=%s\n' "${FAIL_COUNT}"
+        printf 'ALERTED_KIND=%s\n' "${ALERTED_KIND}"
+        printf 'LAST_ERROR_SUMMARY=%s\n' "${clean_err}"
+    } > "${tmp}"
+    mv -f "${tmp}" "${STATUS_FILE}"
+}
+
+send_notification() {
+    local urgency="$1"
+    local title="$2"
+    local body="$3"
+
+    if [[ -n "${NOTIFY_BIN}" ]]; then
+        if command -v "${NOTIFY_BIN}" >/dev/null 2>&1; then
+            "${NOTIFY_BIN}" -a "Obsidian Drive Sync" -u "${urgency}" "${title}" "${body}" >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
+
+    if [[ "${OS_NAME}" == "Darwin" ]]; then
+        if command -v osascript >/dev/null 2>&1; then
+            osascript \
+                -e 'on run {t, b}' \
+                -e 'display notification b with title t' \
+                -e 'end run' \
+                -- "${title}" "${body}" >/dev/null 2>&1 || true
+        fi
+    else
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send -a "Obsidian Drive Sync" -u "${urgency}" "${title}" "${body}" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+has_network() {
+    if [[ "${SKIP_NET_CHECK}" == "1" ]]; then
+        return 0
+    fi
+    if [[ "${OS_NAME}" == "Darwin" ]]; then
+        if command -v route >/dev/null 2>&1; then
+            route -n get default >/dev/null 2>&1 || route -n get -inet6 default >/dev/null 2>&1
+            return $?
+        fi
+        return 0
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        [[ -n "$(ip route show default 2>/dev/null || true)$(ip -6 route show default 2>/dev/null || true)" ]]
+        return $?
+    fi
+    return 0
+}
+
+classify_error() {
+    local text="$1"
+    local rc="$2"
+
+    if printf '%s\n' "${text}" | grep -qiE 'invalid_grant|token expired|empty token|couldn'\''t fetch token|failed to create oauth client|oauth2:.*cannot fetch token|401 Unauthorized'; then
+        echo "oauth"
+        return 0
+    fi
+    if printf '%s\n' "${text}" | grep -qiE 'must run --resync|critical error|cannot find prior Path|prior lock file|max-delete|too many deletes|corrupt|Filter file.*changed|Bisync aborted|directory not found'; then
+        echo "resync"
+        return 0
+    fi
+    if (( rc == 124 || rc == 137 )) || printf '%s\n' "${text}" | grep -qiE 'timeout|timed out|connection reset|no such host|temporary failure|network is unreachable|TLS handshake|429|500|502|503|504|context deadline exceeded|EOF'; then
+        echo "transient"
+        return 0
+    fi
+    echo "error"
+}
+
+alert_if_needed() {
+    local kind="$1"
+    local summary="$2"
+    local remote_name="${REMOTE_ROOT%%:*}"
+
+    case "${kind}" in
+        preflight)
+            if [[ "${ALERTED_KIND}" != "preflight" ]]; then
+                send_notification "critical" "Obsidian Drive Sync Blocked" "${summary}"
+                ALERTED_KIND="preflight"
+            fi
+            ;;
+        oauth)
+            if [[ "${ALERTED_KIND}" != "oauth" ]]; then
+                send_notification "critical" "Obsidian Drive OAuth Expired" "Google Drive authentication failed (${REMOTE_ROOT}). Run: rclone config reconnect ${remote_name}:"
+                ALERTED_KIND="oauth"
+            fi
+            ;;
+        resync)
+            if [[ "${ALERTED_KIND}" != "resync" ]]; then
+                send_notification "critical" "Obsidian Bisync Needs Attention" "Bisync aborted safely (${REMOTE_ROOT}): ${summary}. Check logs or run --resync."
+                ALERTED_KIND="resync"
+            fi
+            ;;
+        transient)
+            if (( FAIL_COUNT >= TRANSIENT_ALERT_THRESHOLD )) && [[ "${ALERTED_KIND}" != "transient" ]]; then
+                send_notification "normal" "Obsidian Drive Sync Failing (${FAIL_COUNT}x)" "Repeated network/API errors (${REMOTE_ROOT}): ${summary}"
+                ALERTED_KIND="transient"
+            fi
+            ;;
+        *)
+            if (( FAIL_COUNT >= 2 )) && [[ "${ALERTED_KIND}" != "error" ]]; then
+                send_notification "critical" "Obsidian Drive Sync Error" "Sync failed (${REMOTE_ROOT}): ${summary}"
+                ALERTED_KIND="error"
+            fi
+            ;;
+    esac
+}
+
+scan_conflicts() {
+    local current_tmp="${STATE_DIR}/conflicts.current.$$"
+    : > "${current_tmp}"
+    find "${VAULT_ROOT}" \
+        \( -path "${VAULT_ROOT}/.obsidian" -o -path "${VAULT_ROOT}/.git" \) -prune \
+        -o -type f -name '*.conflict*' -print 2>/dev/null | LC_ALL=C sort > "${current_tmp}" || true
+
+    touch "${CONFLICTS_SEEN_FILE}"
+
+    local list=""
+    local path rel
+    while IFS= read -r path; do
+        [[ -n "${path}" ]] || continue
+        if ! grep -Fxq "${path}" "${CONFLICTS_SEEN_FILE}"; then
+            rel="${path#"${VAULT_ROOT}/"}"
+            if [[ -n "${list}" ]]; then
+                list="${list}, ${rel}"
+            else
+                list="${rel}"
+            fi
+        fi
+    done < "${current_tmp}"
+
+    mv -f "${current_tmp}" "${CONFLICTS_SEEN_FILE}"
+
+    if [[ -n "${list}" ]]; then
+        echo "obsidian-gdrive-sync: conflict file(s) detected: ${list}" >&2
+        send_notification "normal" "Obsidian Drive Sync Conflict" "Review conflict copy: ${list}"
+    fi
+}
+
+print_transfer_summary() {
+    local logfile="$1"
+    grep -E 'Copied|Deleted|Updated|Moved|Renamed|conflict' "${logfile}" | while IFS= read -r line; do
+        echo "obsidian-gdrive-sync: ${line}"
+    done || true
+}
+
+extract_error_summary() {
+    local logfile="$1"
+    local line
+    line="$(grep -E 'CRITICAL|ERROR|NOTICE.*abort|invalid_grant|directory not found' "${logfile}" | tail -n 1 || true)"
+    if [[ -z "${line}" ]]; then
+        line="$(tail -n 1 "${logfile}" || true)"
+    fi
+    printf '%s' "${line:0:180}"
+}
+
+run_with_timeout() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout --kill-after=15s "${BISYNC_TIMEOUT}" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout --kill-after=15s "${BISYNC_TIMEOUT}" "$@"
+    else
+        "$@"
+    fi
+}
+
+# --- Main ---
+if ! acquire_lock; then
+    if [[ "${QUIET_OK}" != "1" ]]; then
+        echo "obsidian-gdrive-sync: another sync is already running; skipping." >&2
+    fi
+    exit 0
+fi
+
+load_state
+now="$(date +%s)"
+LAST_RUN_EPOCH="${now}"
+
+# Hard safety preflight guards
+if [[ ! -s "${FILTER_FILE}" ]]; then
+    LAST_STATUS="preflight_error"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    LAST_ERROR_SUMMARY="Filter file missing or empty: ${FILTER_FILE}"
+    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2
+    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"
+    save_state
+    exit 2
+fi
+
+if [[ ! -d "${VAULT_ROOT}" ]]; then
+    LAST_STATUS="preflight_error"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    LAST_ERROR_SUMMARY="Vault root directory missing: ${VAULT_ROOT}"
+    echo "obsidian-gdrive-sync: CRITICAL: ${LAST_ERROR_SUMMARY}" >&2
+    alert_if_needed "preflight" "${LAST_ERROR_SUMMARY}"
+    save_state
+    exit 2
+fi
+
+if ! has_network; then
+    LAST_STATUS="offline"
+    save_state
+    exit 0
+fi
+
+COMMON_ARGS=(
+    --fast-list
+    --resilient
+    --recover
+    --max-lock 2m
+    --retries 2
+    --low-level-retries 3
+    --timeout 30s
+    --contimeout 10s
+    --filter-from "${FILTER_FILE}"
+    --max-size "${MAX_SIZE}"
+    --conflict-resolve newer
+    --conflict-loser num
+    --stats 0
+    --log-level INFO
+)
+
+vault_log="${STATE_DIR}/vault.log"
+: > "${vault_log}"
+
+rc=0
+run_with_timeout "${RCLONE_BIN}" bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" "${COMMON_ARGS[@]}" >"${vault_log}" 2>&1 || rc=$?
+
+print_transfer_summary "${vault_log}"
+scan_conflicts
+
+if (( rc == 0 )); then
+    if [[ -n "${ALERTED_KIND}" ]]; then
+        send_notification "low" "Obsidian Drive Sync Recovered" "Two-way sync is healthy again (${REMOTE_ROOT})."
+    fi
+    LAST_STATUS="ok"
+    LAST_OK_EPOCH="$(date +%s)"
+    FAIL_COUNT=0
+    ALERTED_KIND=""
+    LAST_ERROR_SUMMARY=""
+    save_state
+    exit 0
+fi
+
+echo "obsidian-gdrive-sync: FAILED (exit ${rc}):" >&2
+tail -n 20 "${vault_log}" >&2
+
+err_text="$(cat "${vault_log}")"
+err_kind="$(classify_error "${err_text}" "${rc}")"
+err_summary="$(extract_error_summary "${vault_log}")"
+if [[ -z "${err_summary}" ]]; then
+    err_summary="rclone bisync exited with code ${rc}"
+fi
+
+FAIL_COUNT=$((FAIL_COUNT + 1))
+LAST_STATUS="error:${err_kind}"
+LAST_ERROR_SUMMARY="${err_summary}"
+alert_if_needed "${err_kind}" "${err_summary}"
+save_state
+
+exit "${rc}"

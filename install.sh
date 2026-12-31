@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Cross-platform idempotent installer for obsidian-gdrive-sync (Linux + macOS).
+# Safe to re-run for upgrades: preserves existing config.env and filter.txt.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OS_NAME="${OBSIDIAN_SYNC_OS:-$(uname -s)}"
+
+CONFIG_DIR="${HOME}/.config/obsidian-gdrive-sync"
+CONFIG_FILE="${CONFIG_DIR}/config.env"
+FILTER_FILE="${CONFIG_DIR}/filter.txt"
+BIN_DIR="${HOME}/.local/bin"
+
+ARG_REMOTE=""
+ARG_VAULT=""
+DO_RESYNC=0
+DO_DRY_RUN=0
+OVERWRITE_FILTER=0
+NON_INTERACTIVE=0
+
+while (( $# > 0 )); do
+    case "$1" in
+        --remote)
+            ARG_REMOTE="${2:?--remote requires a value (e.g. gdrive:Vault)}"
+            shift 2
+            ;;
+        --vault)
+            ARG_VAULT="${2:?--vault requires a directory path}"
+            shift 2
+            ;;
+        --resync)
+            DO_RESYNC=1
+            shift
+            ;;
+        --dry-run)
+            DO_DRY_RUN=1
+            shift
+            ;;
+        --overwrite-filter)
+            OVERWRITE_FILTER=1
+            shift
+            ;;
+        -y|--yes)
+            NON_INTERACTIVE=1
+            shift
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: ./install.sh [options]
+
+Options:
+  --remote <remote:path>   Set REMOTE_ROOT in config.env (e.g. gdrive:Vault)
+  --vault <local_path>     Set VAULT_ROOT in config.env (e.g. ~/Documents/Obsidian/DriveVault)
+  --dry-run                Preview initial rclone bisync --resync without modifying files
+  --resync                 Run initial rclone bisync --resync and start the background daemon
+  --overwrite-filter       Reset ~/.config/obsidian-gdrive-sync/filter.txt from filter.txt.example
+  -y, --yes                Non-interactive mode (accept defaults without prompting)
+EOF
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+# 1. Dependency check with OS-specific install hints
+if ! command -v rclone >/dev/null 2>&1; then
+    echo "Missing required dependency: rclone" >&2
+    if [[ "${OS_NAME}" == "Darwin" ]]; then
+        echo "Install via Homebrew: brew install rclone fswatch" >&2
+    elif command -v pacman >/dev/null 2>&1; then
+        echo "Install on Arch/Omarchy: sudo pacman -S --needed rclone inotify-tools" >&2
+    elif command -v apt-get >/dev/null 2>&1; then
+        echo "Install on Debian/Ubuntu: sudo apt install rclone inotify-tools" >&2
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "Install on Fedora: sudo dnf install rclone inotify-tools" >&2
+    fi
+    exit 1
+fi
+
+if [[ "${OS_NAME}" == "Darwin" ]]; then
+    if ! command -v fswatch >/dev/null 2>&1; then
+        echo "Note: 'fswatch' not found (install via 'brew install fswatch' for instant local->Drive push; daemon will poll otherwise)."
+    fi
+else
+    if ! command -v inotifywait >/dev/null 2>&1; then
+        echo "Note: 'inotifywait' not found (install 'inotify-tools' for instant local->Drive push; daemon will poll otherwise)."
+    fi
+fi
+
+mkdir -p "${CONFIG_DIR}" "${BIN_DIR}"
+
+# 2. Initialize config.env (never overwrite an existing one unless flags given)
+if [[ ! -f "${CONFIG_FILE}" ]]; then
+    cp "${SCRIPT_DIR}/config.env.example" "${CONFIG_FILE}"
+    echo "Created ${CONFIG_FILE}"
+
+    if (( NON_INTERACTIVE == 0 )) && [[ -z "${ARG_REMOTE}" && -z "${ARG_VAULT}" ]] && [[ -t 0 ]]; then
+        printf 'Google Drive remote folder [gdrive:Vault]: '
+        read -r input_remote || true
+        if [[ -n "${input_remote}" ]]; then ARG_REMOTE="${input_remote}"; fi
+
+        printf 'Local Obsidian vault path [%s/Documents/Obsidian/DriveVault]: ' "${HOME}"
+        read -r input_vault || true
+        if [[ -n "${input_vault}" ]]; then ARG_VAULT="${input_vault/#\~/${HOME}}"; fi
+    fi
+fi
+
+update_config_var() {
+    local key="$1"
+    local val="$2"
+    local tmp="${CONFIG_FILE}.tmp.$$"
+    awk -v k="${key}" -v v="${val}" '
+        BEGIN { updated = 0 }
+        $0 ~ "^" k "=" { print k "=\"" v "\""; updated = 1; next }
+        { print }
+        END { if (!updated) print k "=\"" v "\"" }
+    ' "${CONFIG_FILE}" > "${tmp}"
+    mv -f "${tmp}" "${CONFIG_FILE}"
+}
+
+if [[ -n "${ARG_REMOTE}" ]]; then
+    update_config_var "REMOTE_ROOT" "${ARG_REMOTE}"
+fi
+if [[ -n "${ARG_VAULT}" ]]; then
+    ARG_VAULT="${ARG_VAULT/#\~/${HOME}}"
+    update_config_var "VAULT_ROOT" "${ARG_VAULT}"
+fi
+
+# 3. Initialize filter.txt
+if [[ ! -f "${FILTER_FILE}" ]] || (( OVERWRITE_FILTER == 1 )); then
+    install -m 0644 "${SCRIPT_DIR}/filter.txt.example" "${FILTER_FILE}"
+    echo "Installed ${FILTER_FILE}"
+fi
+
+# Load active config
+# shellcheck disable=SC1090
+source "${CONFIG_FILE}"
+mkdir -p "${VAULT_ROOT}"
+
+# 4. Install executables
+install -m 0755 "${SCRIPT_DIR}/bin/obsidian-gdrive-sync" "${BIN_DIR}/obsidian-gdrive-sync"
+install -m 0755 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" "${BIN_DIR}/obsidian-gdrive-watch"
+
+# 5. Optional dry-run or initial resync
+if (( DO_DRY_RUN == 1 )); then
+    echo "Dry-run bisync: ${REMOTE_ROOT} -> ${VAULT_ROOT}"
+    rclone bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" \
+        --resync --dry-run --fast-list -v \
+        --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" \
+        --conflict-resolve newer --conflict-loser num
+    exit 0
+fi
+
+if (( DO_RESYNC == 1 )); then
+    echo "Running initial rclone bisync --resync: ${REMOTE_ROOT} -> ${VAULT_ROOT}..."
+    rclone bisync "${REMOTE_ROOT}" "${VAULT_ROOT}" \
+        --resync --fast-list \
+        --filter-from "${FILTER_FILE}" --max-size "${MAX_SIZE:-20M}" \
+        --conflict-resolve newer --conflict-loser num
+fi
+
+# Detect bisync cache dir (Linux vs macOS)
+if [[ "${OS_NAME}" == "Darwin" ]]; then
+    BISYNC_CACHE_DIR="${HOME}/Library/Caches/rclone/bisync"
+else
+    BISYNC_CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/rclone/bisync"
+fi
+
+has_bisync_listing() {
+    ls "${BISYNC_CACHE_DIR}/"*.path1.lst >/dev/null 2>&1
+}
+
+# 6. Install & start platform background service
+if [[ "${OS_NAME}" == "Darwin" ]]; then
+    PLIST_DIR="${HOME}/Library/LaunchAgents"
+    PLIST_PATH="${PLIST_DIR}/com.obsidian-gdrive-sync.watch.plist"
+    mkdir -p "${PLIST_DIR}" "${HOME}/Library/Logs"
+
+    sed -e "s|__HOME__|${HOME}|g" -e "s|__BIN_DIR__|${BIN_DIR}|g" \
+        "${SCRIPT_DIR}/templates/macos/com.obsidian-gdrive-sync.watch.plist" > "${PLIST_PATH}"
+    echo "Installed LaunchAgent: ${PLIST_PATH}"
+
+    if has_bisync_listing && command -v launchctl >/dev/null 2>&1; then
+        domain="gui/$(id -u)"
+        launchctl bootout "${domain}/com.obsidian-gdrive-sync.watch" 2>/dev/null || true
+        launchctl bootstrap "${domain}" "${PLIST_PATH}"
+        launchctl kickstart -k "${domain}/com.obsidian-gdrive-sync.watch" 2>/dev/null || true
+        echo "Started LaunchAgent: com.obsidian-gdrive-sync.watch"
+    else
+        echo "LaunchAgent installed, but initial bisync listing was not found in ${BISYNC_CACHE_DIR}."
+        echo "Run './install.sh --dry-run' then './install.sh --resync' to initialize and start syncing."
+    fi
+else
+    SYSTEMD_DIR="${HOME}/.config/systemd/user"
+    mkdir -p "${SYSTEMD_DIR}"
+    install -m 0644 "${SCRIPT_DIR}/templates/linux/obsidian-gdrive-sync.service" "${SYSTEMD_DIR}/obsidian-gdrive-sync.service"
+    install -m 0644 "${SCRIPT_DIR}/templates/linux/obsidian-gdrive-sync-watch.service" "${SYSTEMD_DIR}/obsidian-gdrive-sync-watch.service"
+    echo "Installed systemd user units in ${SYSTEMD_DIR}"
+
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+        if has_bisync_listing; then
+            systemctl --user enable obsidian-gdrive-sync-watch.service >/dev/null
+            systemctl --user restart obsidian-gdrive-sync-watch.service
+            echo "Enabled and restarted obsidian-gdrive-sync-watch.service."
+        else
+            echo "Units installed, but initial bisync listing was not found in ${BISYNC_CACHE_DIR}."
+            echo "Run './install.sh --dry-run' then './install.sh --resync' to initialize and start syncing."
+        fi
+    fi
+fi
+
+echo "Done. Run './doctor.sh' to verify health."

@@ -1,0 +1,16 @@
+# Exclude local-only Obsidian config, git repos, and heavy/trash folders at any depth
+- .obsidian/**
+- .git/**
+- recordings/**
+- _TO_TRASH/**
+
+# Allowlist lightweight plain-text notes, configs, and PDFs (capped by MAX_SIZE)
++ *.md
++ *.pdf
++ *.jsonl
++ *.yaml
++ *.yml
++ *.json
+
+# Reject everything else by default
+- *
