@@ -129,16 +129,16 @@ if [[ -d "${VAULT_ROOT}" ]]; then
     fi
 fi
 
-# 6b. Companion Obsidian plugin (optional)
+# 6b. Obsidian plugin check
 PLUGIN_DEST="${VAULT_ROOT}/.obsidian/plugins/obsidian-gdrive-sync"
 if [[ -f "${PLUGIN_DEST}/main.js" ]]; then
-    if [[ -f "${SCRIPT_DIR}/obsidian-plugin/main.js" ]] && cmp -s "${SCRIPT_DIR}/obsidian-plugin/main.js" "${PLUGIN_DEST}/main.js"; then
-        ok "Obsidian companion plugin installed and up to date: ${PLUGIN_DEST}"
+    if [[ -f "${SCRIPT_DIR}/main.js" ]] && cmp -s "${SCRIPT_DIR}/main.js" "${PLUGIN_DEST}/main.js"; then
+        ok "Obsidian plugin installed and up to date: ${PLUGIN_DEST}"
     else
-        warn "Obsidian companion plugin differs from repo (run ./install.sh --with-plugin to update)"
+        warn "Obsidian plugin differs from repo (run ./install.sh --with-plugin to update)"
     fi
 else
-    printf '[INFO] Obsidian companion plugin not installed (optional: ./install.sh --with-plugin)\n'
+    printf '[INFO] Obsidian plugin not installed in vault (install via BRAT or ./install.sh --with-plugin)\n'
 fi
 
 # 7. Live remote check

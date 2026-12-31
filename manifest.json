@@ -3,7 +3,7 @@
   "name": "Google Drive Sync (rclone)",
   "version": "1.0.0",
   "minAppVersion": "1.5.0",
-  "description": "Status bar indicator, daemon controls, conflict viewer, and configuration UI for the obsidian-gdrive-sync rclone daemon (Linux & macOS).",
+  "description": "Lightweight, resilient two-way Google Drive sync for Obsidian on Linux (Omarchy) and macOS via a native rclone bisync daemon — with built-in installer, status icon, conflict viewer, and configuration UI.",
   "author": "Chakib Ouhajjou",
   "authorUrl": "https://github.com/couhajjou/obsidian-gdrive-sync",
   "isDesktopOnly": true

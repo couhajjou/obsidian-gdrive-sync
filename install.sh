@@ -154,11 +154,11 @@ install -m 0755 "${SCRIPT_DIR}/bin/obsidian-gdrive-watch" "${BIN_DIR}/obsidian-g
 # 4b. Install or upgrade Obsidian companion plugin if requested or already installed
 PLUGIN_DEST="${VAULT_ROOT}/.obsidian/plugins/obsidian-gdrive-sync"
 if (( WITH_PLUGIN == 1 )) || [[ -d "${PLUGIN_DEST}" ]]; then
-    if [[ -f "${SCRIPT_DIR}/obsidian-plugin/main.js" ]]; then
+    if [[ -f "${SCRIPT_DIR}/main.js" ]]; then
         mkdir -p "${PLUGIN_DEST}"
-        install -m 0644 "${SCRIPT_DIR}/obsidian-plugin/manifest.json" "${PLUGIN_DEST}/manifest.json"
-        install -m 0644 "${SCRIPT_DIR}/obsidian-plugin/main.js" "${PLUGIN_DEST}/main.js"
-        install -m 0644 "${SCRIPT_DIR}/obsidian-plugin/styles.css" "${PLUGIN_DEST}/styles.css"
+        install -m 0644 "${SCRIPT_DIR}/manifest.json" "${PLUGIN_DEST}/manifest.json"
+        install -m 0644 "${SCRIPT_DIR}/main.js" "${PLUGIN_DEST}/main.js"
+        install -m 0644 "${SCRIPT_DIR}/styles.css" "${PLUGIN_DEST}/styles.css"
 
         COMM_PLUGINS="${VAULT_ROOT}/.obsidian/community-plugins.json"
         if command -v python3 >/dev/null 2>&1; then
@@ -181,9 +181,9 @@ if "obsidian-gdrive-sync" not in plugins:
         f.write("\n")
 PY
         fi
-        echo "Installed Obsidian companion plugin in ${PLUGIN_DEST}"
+        echo "Installed Obsidian plugin in ${PLUGIN_DEST}"
     else
-        echo "Warning: obsidian-plugin/main.js not found (run 'npm run build' in obsidian-plugin/)." >&2
+        echo "Warning: main.js not found at repo root (run 'npm run build')." >&2
     fi
 fi
 

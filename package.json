@@ -1,12 +1,13 @@
 {
-  "name": "obsidian-gdrive-sync-plugin",
+  "name": "obsidian-gdrive-sync",
   "version": "1.0.0",
   "private": true,
-  "description": "Obsidian companion UI for obsidian-gdrive-sync rclone daemon",
+  "description": "Obsidian plugin & adaptive rclone bisync daemon for Google Drive (Linux & macOS)",
   "scripts": {
     "build": "node esbuild.config.mjs production",
     "dev": "node esbuild.config.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "./test.sh"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

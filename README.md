@@ -1,127 +1,124 @@
-# obsidian-gdrive-sync
+# Google Drive Sync (rclone) for Obsidian
 
-Lightweight, resilient, filtered two-way Google Drive sync for **Obsidian** on **Omarchy / Linux** and **macOS** — built on `rclone bisync` with a single adaptive background daemon.
+Lightweight, resilient, filtered two-way Google Drive sync for **Obsidian** on **Omarchy / Linux** and **macOS** — combining a native OS `rclone bisync` daemon with a built-in Obsidian plugin for one-click setup, live connection status, daemon controls, conflict navigation, and configuration.
 
-## Why this instead of plugins or heavy sync apps?
+## Why this architecture?
 
-- **Real local files → live Obsidian reload:** Unlike FUSE mounts or Google Drive streaming, edits made directly in Google Drive (by AI agents, mobile apps, or other machines) write to local disk and trigger native filesystem events so Obsidian refreshes open notes automatically.
+- **Best of both worlds:** The native OS daemon (`systemd --user` on Linux, `launchd` on macOS) does 100% of syncing in the background (~1.5 MB idle RAM, works even when Obsidian is closed, zero OAuth tokens inside JS), while the Obsidian plugin handles **installing, updating, monitoring, configuring, and uninstalling** the daemon from inside Obsidian.
+- **Live reload for external Drive edits:** Edits made directly on Google Drive (by AI agents, mobile apps, or other machines) write real local files to disk so Obsidian live-reloads open notes automatically.
 - **Fast & power-aware:**
   - **Local → Drive:** Instant push via `inotifywait` (Linux) or `fswatch` (macOS) with a 3-second debounce.
-  - **Drive → Local:** Adaptive polling (`--fast-list` bisync, ~1.5–2s/run) — **10s** when Obsidian is open on AC/desktop (Mac mini), **20s** on laptop battery, **60s** when Obsidian is closed, and skips silently when offline.
-- **Strict allowlist safety:** Only syncs plain-text notes, data files, and PDFs (`.md`, `.pdf`, `.jsonl`, `.yaml`, `.yml`, `.json` ≤ `20M`), scoped strictly to one Drive folder (`REMOTE_ROOT`), and excludes `.obsidian/**`, `.git/**`, `recordings/**`, and `_TO_TRASH/**` at any depth.
-- **Resilient & observable:** Uses `--resilient --recover --max-lock 2m`, retries, timeouts, `flock`/atomic locking, safe conflict preservation (`--conflict-resolve newer --conflict-loser num` → `*.conflict1`), and deduplicated desktop alerts (`notify-send` on Linux, native notifications via `osascript` on macOS).
-- **Tiny footprint & zero lock-in:** ~1.5 MB idle RAM, pure bash 3.2+ (no Python/Node/Qt runtime), MIT licensed, zero secrets in git.
+  - **Drive → Local:** Adaptive polling (`--fast-list` bisync, ~1.5–2s/run) — **10s** when Obsidian is open on AC/desktop (Mac mini), **20s** on laptop battery, **60s** when Obsidian is closed, and skips cleanly when offline (even with Tailscale up).
+- **Strict allowlist safety:** Only syncs plain-text notes, data files, and PDFs (`.md`, `.pdf`, `.jsonl`, `.yaml`, `.yml`, `.json` ≤ `20M`), scoped strictly to one Drive folder (`REMOTE_ROOT`), excluding `.obsidian/**`, `.git/**`, `recordings/**`, and `_TO_TRASH/**` at any depth.
+- **Resilient & observable:** Uses `--resilient --recover --max-lock 2m`, retries, timeouts, `flock`/atomic locking, safe conflict preservation (`--conflict-resolve newer --conflict-loser num` → `*.conflict1`), and deduplicated desktop notifications (`notify-send` / `osascript`).
 
 ---
 
-## 1. Prerequisites
+## Quick Start (3 Steps)
 
-### Omarchy / Arch Linux
+### Step 1 — Install `rclone` & file watcher
+
+**Omarchy / Arch Linux:**
 ```bash
 sudo pacman -S --needed rclone inotify-tools
 ```
 *(Debian/Ubuntu: `sudo apt install rclone inotify-tools` · Fedora: `sudo dnf install rclone inotify-tools`)*
 
-### macOS (Mac mini / MacBook)
+**macOS (Mac mini / MacBook):**
 ```bash
 brew install rclone fswatch
 ```
 
----
+### Step 2 — Configure your personal Google Drive `rclone` remote (~2 min)
 
-## 2. Create Your Personal Google Drive OAuth Client (~2 minutes)
-
-> `rclone`'s shared Google Drive `client_id` is rate-limited and retiring. Creating your own free Google Cloud Desktop OAuth client gives you a dedicated 12,000 queries/min quota and non-expiring tokens.
+> `rclone`'s shared Google Drive `client_id` is rate-limited and retiring. Create your own free Google Cloud Desktop OAuth client for a dedicated 12,000 queries/min quota and non-expiring Production tokens.
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create a project (e.g. `rclone-obsidian`).
 2. Enable the **Google Drive API**: [drive.googleapis.com](https://console.cloud.google.com/apis/library/drive.googleapis.com) → **Enable**.
 3. Configure **Google Auth Platform**:
-   - Open [Auth Overview](https://console.cloud.google.com/auth/overview) → **Get Started** → App name `rclone`, Audience **External**, enter your email → **Create**.
-   - Open [Branding](https://console.cloud.google.com/auth/branding) → add an **Application home page**, **Privacy policy link**, and matching **Authorized domain** (e.g. `https://<you>.github.io`, `https://<you>.github.io/privacy`, authorized domain `<you>.github.io`) → **Save**.
-   - Open [Audience](https://console.cloud.google.com/auth/audience) → click **Publish app** (do **not** submit for Google verification; publishing avoids Google's 7-day Testing refresh-token expiry).
-4. Create the **Desktop app** OAuth client:
-   - Open [Clients](https://console.cloud.google.com/auth/clients) → **Create Client** → Application type **Desktop app** → **Create** → copy the **Client ID** and **Client secret**.
-5. Configure `rclone`:
+   - [Auth Overview](https://console.cloud.google.com/auth/overview) → **Get Started** → App name `rclone`, Audience **External**, enter your email → **Create**.
+   - [Branding](https://console.cloud.google.com/auth/branding) → add an **Application home page**, **Privacy policy link**, and matching **Authorized domain** (e.g. `https://<you>.github.io`, `https://<you>.github.io/privacy`, authorized domain `<you>.github.io`) → **Save**.
+   - [Audience](https://console.cloud.google.com/auth/audience) → click **Publish app** (do **not** submit for public Google verification; publishing avoids Google's 7-day Testing refresh-token expiry).
+4. Create a **Desktop app** OAuth client: [Clients](https://console.cloud.google.com/auth/clients) → **Create Client** → **Desktop app** → copy **Client ID** and **Client secret**.
+5. Run `rclone config`:
    ```bash
    rclone config
-   # New remote:
-   #   name: gdrive
-   #   Storage: drive (Google Drive)
-   #   client_id: <paste yours>
-   #   client_secret: <paste yours>
-   #   scope: 1 (Full access — required so files created externally in Drive are visible)
-   #   Complete browser sign-in (click "Advanced -> Go to rclone (unsafe)" -> Allow)
+   # New remote: name = gdrive, Storage = drive, paste client_id & client_secret,
+   # scope = 1 (Full access — so files created externally in Drive are visible).
+   # Complete browser sign-in ("Advanced -> Go to rclone (unsafe)" -> Allow).
    ```
    Verify your Drive vault folder is reachable:
    ```bash
    rclone lsd gdrive:Vault
    ```
 
----
+### Step 3 — Install the Obsidian Plugin & click **Install Daemon**
 
-## 3. Install
+#### Option A — Install inside Obsidian via **BRAT** (recommended — works on Mac mini & Linux)
+1. Install the **BRAT** community plugin in Obsidian.
+2. Open **BRAT → Add Beta Plugin** and enter:
+   ```text
+   couhajjou/obsidian-gdrive-sync
+   ```
+3. Enable **Google Drive Sync (rclone)** in **Settings → Community plugins** *(turn off Restricted mode once if prompted)*.
+4. Open **Settings → Google Drive Sync (rclone)**:
+   - Verify the prerequisite checks (`rclone`, watcher, remotes).
+   - Set **Google Drive remote folder** (e.g. `gdrive:Vault`) — **Local Obsidian vault path** auto-fills with your currently open vault.
+   - Click **Dry-Run Preview** to verify which files match, then click **Install & Initial Sync (`--resync`)**.
 
-Clone the repo and run `install.sh`:
+> **Privacy & consent:** The plugin never installs scripts or services automatically on load — it only installs, updates, or uninstalls the background daemon when you click the buttons in Settings.
 
+#### Option B — Install from CLI (headless or scripted)
 ```bash
 git clone https://github.com/couhajjou/obsidian-gdrive-sync.git
 cd obsidian-gdrive-sync
 
-# 1. Preview what will sync (dry-run — makes zero changes)
 ./install.sh --remote "gdrive:Vault" --vault "~/Documents/Obsidian/DriveVault" --dry-run
-
-# 2. Initialize two-way sync, start the background daemon, and install the Obsidian companion plugin
 ./install.sh --remote "gdrive:Vault" --vault "~/Documents/Obsidian/DriveVault" --resync --with-plugin
-```
-
-Verify everything is healthy:
-
-```bash
 ./doctor.sh
 ```
 
-Then open `~/Documents/Obsidian/DriveVault` in Obsidian. Keep `.obsidian/` local-only (it's excluded by `filter.txt` so devices never clash over open tabs or plugin caches).
+---
 
-### Obsidian Companion Plugin (`Google Drive Sync (rclone)`)
+## Status Icon Legend
 
-Passing `--with-plugin` installs a lightweight desktop-only companion plugin into `<VAULT>/.obsidian/plugins/obsidian-gdrive-sync/` (pre-built—no Node.js required on the target machine):
+The color-coded Google Drive triangle icon appears in both the **status bar** and the **left ribbon** (stays **icon-only** during normal operation — hover for last-synced time in the tooltip, click to open the Control Modal):
 
-- **Color-coded Google Drive icon (status bar & ribbon):** Changes color live (**green** healthy, **blue** syncing, **yellow** offline/conflicts, **grey** paused, **red** error/OAuth expired) by reading local `status.env` with zero Drive API calls.
-- **Control Modal** *(click the Drive icon or Command Palette → `Google Drive Sync: Show status & controls`)*: Trigger **Sync Now**, **Pause / Start / Restart Daemon**, **Re-sync (`--resync`)**, click to open any `*.conflict1` file directly in Obsidian, and inspect recent daemon logs.
-- **Settings Tab** *(Settings → Google Drive Sync)*: Edit `config.env` and `filter.txt` directly inside Obsidian, then click **Save & Restart Daemon** (or **Save & Re-sync** after filter edits).
+| Icon Color | Badge | Meaning (shown in hover tooltip) |
+|---|---|---|
+| **Green** | *(icon only)* | Connected and healthy; hover shows time since last sync |
+| **Blue (pulsing)** | *(icon only)* | Manual sync currently running |
+| **Yellow / Amber** | *(icon only)* | Offline (no active default route; detected within ~3s) or waiting for first sync |
+| **Yellow / Amber** | `1` *(count)* | Unresolved `*.conflict*` copy in vault — click to open & review |
+| **Grey** | *(icon only)* | Background daemon paused — click to resume |
+| **Red** | `OAuth` | Token expired/revoked — run `rclone config reconnect <remote>:` |
+| **Red** | `Resync` | `rclone bisync` aborted safely — inspect logs or click **Re-sync** |
+| **Red** | `Error` | Repeated sync errors — click for details & recent daemon logs |
 
-See [obsidian-plugin/README.md](obsidian-plugin/README.md) for the full icon legend, command list, manual installation steps, troubleshooting, and developer build guide.
-
-### Upgrading later
-Re-running `./install.sh` safely upgrades the installed scripts and service templates **without** overwriting your `~/.config/obsidian-gdrive-sync/config.env` or `filter.txt`.
+> **Tip (Minimal / Hider users):** Even if you hide the status bar with Hider, the color-coded Google Drive **ribbon icon** and the **Command Palette** still give full access.
 
 ---
 
-## 4. Configuration
+## Command Palette Commands
 
-All settings live in **`~/.config/obsidian-gdrive-sync/config.env`**:
-
-```bash
-REMOTE_ROOT="gdrive:Vault"
-VAULT_ROOT="${HOME}/Documents/Obsidian/DriveVault"
-FILTER_FILE="${HOME}/.config/obsidian-gdrive-sync/filter.txt"
-MAX_SIZE="20M"
-
-POLL_AC_OBSIDIAN=10       # Obsidian open + AC power (or desktop / Mac mini)
-POLL_BAT_OBSIDIAN=20      # Obsidian open + laptop battery
-POLL_BACKGROUND=60        # Obsidian closed
-
-DEBOUNCE_SECONDS=3
-MAX_DEBOUNCE_SECONDS=15
-BISYNC_TIMEOUT="120s"
-TRANSIENT_ALERT_THRESHOLD=3
-```
-
-Edit **`~/.config/obsidian-gdrive-sync/filter.txt`** to customize synced file types. *(If you modify `filter.txt`, re-run `./install.sh --resync` once so `rclone bisync` records the new filter hash.)*
+- `Google Drive Sync (rclone): Show status & controls` — Live status badge, Sync Now, Pause/Resume/Restart, Re-sync, clickable conflicts, and recent daemon logs
+- `Google Drive Sync (rclone): Sync now` — Immediate `obsidian-gdrive-sync` run
+- `Google Drive Sync (rclone): Restart background daemon` — Restarts `systemd --user` / `launchd`
+- `Google Drive Sync (rclone): Pause / resume background daemon` — Toggles background daemon off/on
 
 ---
 
-## 5. Day-to-Day Commands
+## Configuration & Upgrading
+
+Settings are stored in **`~/.config/obsidian-gdrive-sync/config.env`** and **`~/.config/obsidian-gdrive-sync/filter.txt`** (editable directly inside Obsidian Settings or any text editor):
+
+- Click **Save & Restart Daemon** after changing poll intervals, debounce timings, `MAX_SIZE`, timeouts, or alert thresholds.
+- Click **Save & Re-sync (`--resync`)** after editing **`filter.txt`** or **`REMOTE_ROOT`** (required so `rclone bisync` updates its filter hash).
+- When you update the plugin via BRAT, Settings automatically detects if newer daemon scripts are bundled and shows **Update Daemon** for a one-click upgrade.
+
+---
+
+## Day-to-Day CLI Commands
 
 | Action | Omarchy / Linux (`systemd --user`) | macOS (`launchd`) |
 |---|---|---|
@@ -130,36 +127,36 @@ Edit **`~/.config/obsidian-gdrive-sync/filter.txt`** to customize synced file ty
 | Watch live logs | `journalctl --user -fu obsidian-gdrive-sync-watch.service` | `tail -f ~/Library/Logs/obsidian-gdrive-sync.log` |
 | Restart daemon | `systemctl --user restart obsidian-gdrive-sync-watch.service` | `launchctl kickstart -k gui/$(id -u)/com.obsidian-gdrive-sync.watch` |
 | Refresh OAuth token | `rclone config reconnect gdrive:` | `rclone config reconnect gdrive:` |
-| Re-sync baseline | `./install.sh --resync` | `./install.sh --resync` |
 
 ---
 
-## 6. Uninstall
+## Uninstall
 
-Cleanly stops and removes the background daemon, installed binaries, and runtime state **without deleting any files on Google Drive or in your local Obsidian vault**:
-
-```bash
-# Standard uninstall (preserves config.env, filter.txt, rclone.conf, and your vault)
-./uninstall.sh
-
-# Also remove config.env, filter.txt, rclone bisync cache, and the Obsidian companion plugin
-./uninstall.sh --purge-config --purge-cache --remove-plugin
-
-# Also delete the configured rclone remote from rclone.conf
-./uninstall.sh --purge-config --purge-cache --delete-remote
-```
+- **From inside Obsidian:** Open **Settings → Google Drive Sync (rclone)** and click **Uninstall Daemon** (leaves Google Drive, your vault, and `config.env` untouched), then disable/remove the plugin in Community plugins.
+- **From CLI:**
+  ```bash
+  ./uninstall.sh                                         # Keep config, vault, Drive
+  ./uninstall.sh --purge-config --purge-cache --remove-plugin
+  ```
 
 ---
 
-## 7. Automated Tests
+## Troubleshooting
 
-Run the isolated offline test suite (zero network calls, zero mutation of your real vault):
+- **Plugin doesn't appear after CLI `--with-plugin`:** Reload Obsidian (*Command Palette → Reload app without saving*) and ensure **Restricted mode** is off under *Settings → Community plugins*.
+- **`rclone` not found on macOS:** Install via Homebrew (`brew install rclone fswatch`); the plugin and LaunchAgent automatically prepend `/opt/homebrew/bin` and `~/.local/bin` to `PATH`.
+- **Stuck on `Waiting`:** Run `./doctor.sh` in a terminal or open the Control Modal to inspect recent daemon logs.
+
+---
+
+## Development & Tests
 
 ```bash
-./test.sh
+npm install
+npm run typecheck
+npm run build   # Bundles src/ + raw bin/ & templates/ into main.js
+./test.sh       # 30 isolated offline tests (bash 3.2, filters, flock, alerts, Linux/macOS)
 ```
-
-Covers bash 3.2 portability, filter allowlist/denylist + 20 MB enforcement, `config.env` loading, preflight safety guards, OAuth/bisync/transient alert deduplication & recovery, conflict detection, concurrency locking, adaptive Linux/macOS poll intervals, live watcher filtering, and Linux + macOS install/uninstall round-trips.
 
 ## License
 

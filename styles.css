@@ -179,5 +179,34 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 8px 0 18px 0;
+  margin: 10px 0 4px 0;
+}
+
+.ogds-setup-card {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  margin: 10px 0 18px 0;
+}
+
+.ogds-setup-title {
+  margin: 0 0 10px 0;
+}
+
+.ogds-check-ok {
+  color: var(--color-green, #22c55e);
+}
+
+.ogds-check-warn {
+  color: var(--color-yellow, #eab308);
+}
+
+.ogds-check-error {
+  color: var(--color-red, #ef4444);
+}
+
+.ogds-log-box-tall {
+  max-height: 360px;
+  margin-bottom: 12px;
 }

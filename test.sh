@@ -337,11 +337,17 @@ for target_os in Linux Darwin; do
     fi
 done
 
-# --- Test 14: Obsidian companion plugin bundle & install/uninstall round-trip ---
-if [[ -f "${SCRIPT_DIR}/obsidian-plugin/main.js" && -f "${SCRIPT_DIR}/obsidian-plugin/manifest.json" && -f "${SCRIPT_DIR}/obsidian-plugin/styles.css" ]]; then
-    pass "Obsidian companion plugin bundle exists (main.js, manifest.json, styles.css)"
+# --- Test 14: Root BRAT-ready Obsidian plugin bundle, embedded scripts & install/uninstall round-trip ---
+if [[ -f "${SCRIPT_DIR}/main.js" && -f "${SCRIPT_DIR}/manifest.json" && -f "${SCRIPT_DIR}/styles.css" && -f "${SCRIPT_DIR}/versions.json" ]]; then
+    pass "BRAT-ready plugin files exist at repo root (main.js, manifest.json, styles.css, versions.json)"
 else
-    fail "Obsidian companion plugin bundle missing"
+    fail "Root plugin bundle files missing"
+fi
+
+if grep -q "obsidian-gdrive-watch" "${SCRIPT_DIR}/main.js" && grep -q "com.obsidian-gdrive-sync.watch" "${SCRIPT_DIR}/main.js"; then
+    pass "main.js embeds daemon scripts and LaunchAgent/systemd templates"
+else
+    fail "main.js missing embedded daemon assets"
 fi
 
 PLUG_HOME="${TMP_ROOT}/home_plug"
@@ -355,7 +361,7 @@ HOME="${PLUG_HOME}" XDG_RUNTIME_DIR="${PLUG_RT}" OBSIDIAN_SYNC_OS=Linux \
 if [[ -f "${PLUG_HOME}/ObsVault/.obsidian/plugins/obsidian-gdrive-sync/main.js" ]] && \
    grep -q '"obsidian-gdrive-sync"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json" && \
    grep -q '"obsidian-minimal-settings"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json"; then
-    pass "install.sh --with-plugin installs plugin and preserves existing community-plugins.json entries"
+    pass "install.sh --with-plugin installs root plugin and preserves existing community-plugins.json entries"
 else
     fail "install.sh --with-plugin failed to install or broke community-plugins.json"
 fi
@@ -366,7 +372,7 @@ HOME="${PLUG_HOME}" XDG_RUNTIME_DIR="${PLUG_RT}" OBSIDIAN_SYNC_OS=Linux \
 if [[ ! -d "${PLUG_HOME}/ObsVault/.obsidian/plugins/obsidian-gdrive-sync" ]] && \
    ! grep -q '"obsidian-gdrive-sync"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json" && \
    grep -q '"obsidian-minimal-settings"' "${PLUG_HOME}/ObsVault/.obsidian/community-plugins.json"; then
-    pass "uninstall.sh --remove-plugin removes companion plugin while keeping other plugins intact"
+    pass "uninstall.sh --remove-plugin removes plugin while keeping other plugins intact"
 else
     fail "uninstall.sh --remove-plugin cleanup check failed"
 fi

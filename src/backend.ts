@@ -2,6 +2,7 @@ import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { EMBEDDED_ASSETS } from "./assets";
 
 export interface SyncConfig {
   REMOTE_ROOT: string;
@@ -29,12 +30,24 @@ export interface SyncStatus {
 }
 
 export type DaemonState = "running" | "stopped" | "unknown";
+export type InstallStatus = "not_installed" | "outdated" | "up_to_date";
 
 export interface CommandResult {
   ok: boolean;
   code: number;
   stdout: string;
   stderr: string;
+}
+
+export interface Prerequisites {
+  rcloneVersion: string | null;
+  watcherName: string;
+  watcherInstalled: boolean;
+  remotes: string[];
+  installStatus: InstallStatus;
+  hasBisyncListing: boolean;
+  daemonState: DaemonState;
+  installHint: string;
 }
 
 const DEFAULT_CONFIG: SyncConfig = {
@@ -62,6 +75,10 @@ export function getPaths() {
   const configDir = path.join(home, ".config", "obsidian-gdrive-sync");
   const stateDir = path.join(runtimeBase, `obsidian-gdrive-sync-${uid}`);
   const binDir = path.join(home, ".local", "bin");
+  const systemdDir = path.join(home, ".config", "systemd", "user");
+  const bisyncCacheDir = isMacOS()
+    ? path.join(home, "Library", "Caches", "rclone", "bisync")
+    : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "rclone", "bisync");
 
   return {
     home,
@@ -72,10 +89,17 @@ export function getPaths() {
     stateDir,
     statusFile: path.join(stateDir, "status.env"),
     conflictsFile: path.join(stateDir, "conflicts.seen"),
+    binDir,
     syncBin: path.join(binDir, "obsidian-gdrive-sync"),
     watchBin: path.join(binDir, "obsidian-gdrive-watch"),
+    systemdDir,
+    linuxSyncUnit: path.join(systemdDir, "obsidian-gdrive-sync.service"),
+    linuxWatchUnit: path.join(systemdDir, "obsidian-gdrive-sync-watch.service"),
+    macosPlistDir: path.join(home, "Library", "LaunchAgents"),
     macosPlist: path.join(home, "Library", "LaunchAgents", "com.obsidian-gdrive-sync.watch.plist"),
+    macosLogsDir: path.join(home, "Library", "Logs"),
     macosLog: path.join(home, "Library", "Logs", "obsidian-gdrive-sync.log"),
+    bisyncCacheDir,
   };
 }
 
@@ -109,7 +133,7 @@ export function runFile(
       {
         env: buildChildEnv(),
         timeout: timeoutMs,
-        maxBuffer: 2 * 1024 * 1024,
+        maxBuffer: 4 * 1024 * 1024,
       },
       (err, stdout, stderr) => {
         if (!err) {
@@ -149,9 +173,16 @@ function stripQuotes(val: string): string {
   return trimmed;
 }
 
-export function readConfig(): SyncConfig {
+export function configExists(): boolean {
+  return fs.existsSync(getPaths().configFile);
+}
+
+export function readConfig(fallbackVaultRoot?: string): SyncConfig {
   const { configFile } = getPaths();
-  const cfg: SyncConfig = { ...DEFAULT_CONFIG };
+  const cfg: SyncConfig = {
+    ...DEFAULT_CONFIG,
+    VAULT_ROOT: fallbackVaultRoot || DEFAULT_CONFIG.VAULT_ROOT,
+  };
   if (!fs.existsSync(configFile)) {
     return cfg;
   }
@@ -239,11 +270,14 @@ export function validateConfig(cfg: SyncConfig): string | null {
   return null;
 }
 
-function atomicWrite(targetPath: string, content: string): void {
+function atomicWrite(targetPath: string, content: string, mode?: number): void {
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${targetPath}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, content, "utf8");
+  if (mode !== undefined) {
+    fs.chmodSync(tmp, mode);
+  }
   fs.renameSync(tmp, targetPath);
 }
 
@@ -255,7 +289,7 @@ export function writeConfig(cfg: SyncConfig): void {
   const { configFile } = getPaths();
   const content = [
     "# obsidian-gdrive-sync configuration",
-    "# Managed by obsidian-gdrive-sync (CLI & Obsidian companion plugin)",
+    "# Managed by obsidian-gdrive-sync",
     "",
     `REMOTE_ROOT="${cfg.REMOTE_ROOT.trim()}"`,
     `VAULT_ROOT="${expandHome(cfg.VAULT_ROOT.trim())}"`,
@@ -272,13 +306,13 @@ export function writeConfig(cfg: SyncConfig): void {
     `TRANSIENT_ALERT_THRESHOLD=${cfg.TRANSIENT_ALERT_THRESHOLD}`,
     "",
   ].join("\n");
-  atomicWrite(configFile, content);
+  atomicWrite(configFile, content, 0o644);
 }
 
 export function readFilter(cfg?: SyncConfig): string {
   const filterPath = cfg ? cfg.FILTER_FILE : readConfig().FILTER_FILE;
   if (!fs.existsSync(filterPath)) {
-    return "";
+    return EMBEDDED_ASSETS.filterExample;
   }
   return fs.readFileSync(filterPath, "utf8");
 }
@@ -289,7 +323,254 @@ export function writeFilter(content: string, cfg?: SyncConfig): void {
     throw new Error("Filter rules cannot be empty (safety guard against unfiltered sync).");
   }
   const filterPath = cfg ? cfg.FILTER_FILE : readConfig().FILTER_FILE;
-  atomicWrite(filterPath, `${trimmed}\n`);
+  atomicWrite(filterPath, `${trimmed}\n`, 0o644);
+}
+
+export function hasBisyncListing(): boolean {
+  const { bisyncCacheDir } = getPaths();
+  if (!fs.existsSync(bisyncCacheDir)) return false;
+  try {
+    return fs.readdirSync(bisyncCacheDir).some((f) => f.endsWith(".path1.lst"));
+  } catch {
+    return false;
+  }
+}
+
+export function getDaemonInstallStatus(): InstallStatus {
+  const p = getPaths();
+  const hasBins = fs.existsSync(p.syncBin) && fs.existsSync(p.watchBin);
+  const hasService = isMacOS()
+    ? fs.existsSync(p.macosPlist)
+    : fs.existsSync(p.linuxSyncUnit) && fs.existsSync(p.linuxWatchUnit);
+
+  if (!hasBins || !hasService) {
+    return "not_installed";
+  }
+
+  try {
+    const syncMatches = fs.readFileSync(p.syncBin, "utf8") === EMBEDDED_ASSETS.syncScript;
+    const watchMatches = fs.readFileSync(p.watchBin, "utf8") === EMBEDDED_ASSETS.watchScript;
+    if (!syncMatches || !watchMatches) {
+      return "outdated";
+    }
+    if (isMacOS()) {
+      const renderedPlist = EMBEDDED_ASSETS.macosWatchPlist
+        .replace(/__HOME__/g, p.home)
+        .replace(/__BIN_DIR__/g, p.binDir);
+      if (fs.readFileSync(p.macosPlist, "utf8") !== renderedPlist) {
+        return "outdated";
+      }
+    } else {
+      if (
+        fs.readFileSync(p.linuxSyncUnit, "utf8") !== EMBEDDED_ASSETS.linuxSyncService ||
+        fs.readFileSync(p.linuxWatchUnit, "utf8") !== EMBEDDED_ASSETS.linuxWatchService
+      ) {
+        return "outdated";
+      }
+    }
+    return "up_to_date";
+  } catch {
+    return "outdated";
+  }
+}
+
+export async function checkPrerequisites(): Promise<Prerequisites> {
+  const watcherName = isMacOS() ? "fswatch" : "inotifywait";
+  const installHint = isMacOS()
+    ? "brew install rclone fswatch"
+    : "sudo pacman -S --needed rclone inotify-tools   (or apt/dnf)";
+
+  const [rcloneRes, watcherRes, remotesRes, daemonState] = await Promise.all([
+    runFile("rclone", ["version"], 5000),
+    runFile("which", [watcherName], 3000),
+    runFile("rclone", ["listremotes"], 5000),
+    getDaemonState(),
+  ]);
+
+  const rcloneVersion = rcloneRes.ok ? rcloneRes.stdout.split(/\r?\n/)[0]?.trim() || "rclone" : null;
+  const remotes = remotesRes.ok
+    ? remotesRes.stdout
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  return {
+    rcloneVersion,
+    watcherName,
+    watcherInstalled: watcherRes.ok,
+    remotes,
+    installStatus: getDaemonInstallStatus(),
+    hasBisyncListing: hasBisyncListing(),
+    daemonState,
+    installHint,
+  };
+}
+
+export async function installDaemon(
+  cfg: SyncConfig,
+  filterContent: string,
+  withResync: boolean
+): Promise<CommandResult> {
+  const err = validateConfig(cfg);
+  if (err) {
+    return { ok: false, code: 1, stdout: "", stderr: err };
+  }
+
+  const p = getPaths();
+  try {
+    // 1. Write config & filter (only create filter if missing or explicitly edited/provided)
+    writeConfig(cfg);
+    if (!fs.existsSync(cfg.FILTER_FILE) || filterContent.trim().length > 0) {
+      writeFilter(filterContent.trim() || EMBEDDED_ASSETS.filterExample, cfg);
+    }
+    fs.mkdirSync(cfg.VAULT_ROOT, { recursive: true });
+
+    // 2. Write embedded daemon scripts to ~/.local/bin
+    atomicWrite(p.syncBin, EMBEDDED_ASSETS.syncScript, 0o755);
+    atomicWrite(p.watchBin, EMBEDDED_ASSETS.watchScript, 0o755);
+
+    // 3. Write OS service templates
+    if (isMacOS()) {
+      fs.mkdirSync(p.macosLogsDir, { recursive: true });
+      const renderedPlist = EMBEDDED_ASSETS.macosWatchPlist
+        .replace(/__HOME__/g, p.home)
+        .replace(/__BIN_DIR__/g, p.binDir);
+      atomicWrite(p.macosPlist, renderedPlist, 0o644);
+    } else {
+      atomicWrite(p.linuxSyncUnit, EMBEDDED_ASSETS.linuxSyncService, 0o644);
+      atomicWrite(p.linuxWatchUnit, EMBEDDED_ASSETS.linuxWatchService, 0o644);
+    }
+  } catch (e) {
+    return { ok: false, code: 1, stdout: "", stderr: (e as Error).message };
+  }
+
+  // 4. Optional initial --resync
+  if (withResync) {
+    await stopDaemon();
+    const resyncRes = await runFile(
+      "rclone",
+      [
+        "bisync",
+        cfg.REMOTE_ROOT.trim(),
+        cfg.VAULT_ROOT.trim(),
+        "--resync",
+        "--fast-list",
+        "--filter-from",
+        cfg.FILTER_FILE.trim(),
+        "--max-size",
+        cfg.MAX_SIZE.trim(),
+        "--conflict-resolve",
+        "newer",
+        "--conflict-loser",
+        "num",
+        "--stats",
+        "0",
+      ],
+      300000
+    );
+    if (!resyncRes.ok) {
+      return resyncRes;
+    }
+  }
+
+  // 5. Enable & start OS background service if bisync listing exists
+  if (isMacOS()) {
+    if (hasBisyncListing()) {
+      await runFile("launchctl", ["bootout", `gui/${p.uid}/com.obsidian-gdrive-sync.watch`], 10000);
+      const boot = await runFile("launchctl", ["bootstrap", `gui/${p.uid}`, p.macosPlist], 10000);
+      if (!boot.ok) return boot;
+      return { ok: true, code: 0, stdout: "Installed LaunchAgent and started sync daemon.", stderr: "" };
+    }
+    return {
+      ok: true,
+      code: 0,
+      stdout: "Scripts & LaunchAgent installed. Click 'Install & Initial Sync (--resync)' to start syncing.",
+      stderr: "",
+    };
+  } else {
+    const reload = await runFile("systemctl", ["--user", "daemon-reload"], 10000);
+    if (!reload.ok) return reload;
+    if (hasBisyncListing()) {
+      await runFile("systemctl", ["--user", "enable", "obsidian-gdrive-sync-watch.service"], 10000);
+      const restart = await runFile("systemctl", ["--user", "restart", "obsidian-gdrive-sync-watch.service"], 10000);
+      if (!restart.ok) return restart;
+      return { ok: true, code: 0, stdout: "Installed systemd units and started sync daemon.", stderr: "" };
+    }
+    return {
+      ok: true,
+      code: 0,
+      stdout: "Scripts & systemd units installed. Click 'Install & Initial Sync (--resync)' to start syncing.",
+      stderr: "",
+    };
+  }
+}
+
+export async function runDryRun(cfg: SyncConfig, filterContent: string): Promise<CommandResult> {
+  const err = validateConfig(cfg);
+  if (err) {
+    return { ok: false, code: 1, stdout: "", stderr: err };
+  }
+  const tmpFilter = path.join(os.tmpdir(), `ogds-dryrun-filter-${process.pid}.txt`);
+  try {
+    fs.writeFileSync(tmpFilter, `${filterContent.trim() || EMBEDDED_ASSETS.filterExample}\n`, "utf8");
+    fs.mkdirSync(cfg.VAULT_ROOT, { recursive: true });
+    return await runFile(
+      "rclone",
+      [
+        "bisync",
+        cfg.REMOTE_ROOT.trim(),
+        cfg.VAULT_ROOT.trim(),
+        "--resync",
+        "--dry-run",
+        "--fast-list",
+        "-v",
+        "--filter-from",
+        tmpFilter,
+        "--max-size",
+        cfg.MAX_SIZE.trim(),
+        "--conflict-resolve",
+        "newer",
+        "--conflict-loser",
+        "num",
+      ],
+      120000
+    );
+  } finally {
+    try {
+      fs.unlinkSync(tmpFilter);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function uninstallDaemon(): Promise<CommandResult> {
+  const p = getPaths();
+  try {
+    if (isMacOS()) {
+      await runFile("launchctl", ["bootout", `gui/${p.uid}/com.obsidian-gdrive-sync.watch`], 10000);
+      fs.rmSync(p.macosPlist, { force: true });
+    } else {
+      await runFile("systemctl", ["--user", "disable", "--now", "obsidian-gdrive-sync-watch.service"], 10000);
+      await runFile("systemctl", ["--user", "stop", "obsidian-gdrive-sync.service"], 10000);
+      fs.rmSync(p.linuxWatchUnit, { force: true });
+      fs.rmSync(p.linuxSyncUnit, { force: true });
+      await runFile("systemctl", ["--user", "daemon-reload"], 10000);
+      await runFile("systemctl", ["--user", "reset-failed"], 10000);
+    }
+    fs.rmSync(p.syncBin, { force: true });
+    fs.rmSync(p.watchBin, { force: true });
+    fs.rmSync(p.stateDir, { recursive: true, force: true });
+    return {
+      ok: true,
+      code: 0,
+      stdout: "Daemon uninstalled cleanly. Google Drive, your vault, and config.env were left untouched.",
+      stderr: "",
+    };
+  } catch (e) {
+    return { ok: false, code: 1, stdout: "", stderr: (e as Error).message };
+  }
 }
 
 export function readSyncStatus(vaultRoot?: string): SyncStatus {
@@ -399,7 +680,7 @@ export async function triggerManualSync(): Promise<CommandResult> {
       ok: false,
       code: 127,
       stdout: "",
-      stderr: `Sync binary not found at ${syncBin}. Run install.sh from obsidian-gdrive-sync first.`,
+      stderr: `Sync binary not found at ${syncBin}. Open Settings → Google Drive Sync and click 'Install Daemon'.`,
     };
   }
   return runFile(syncBin, [], 150000);
